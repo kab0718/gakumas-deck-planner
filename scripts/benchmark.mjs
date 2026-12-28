@@ -12,10 +12,24 @@ const idol = idols.find(i => i.plan === "logic");
 profile.lastSelection.idolId = idol.id;
 profile.idolStates[idol.id] = { training: 6, awakening: 3 };
 profile.owned = Object.fromEntries(cards.map(c => [c.id,{level:c.max}]));
-const scenario = { ...defaults, events:true, counts:{...defaults.counts,item:3,shop:1,audition:2,drink:4} };
-for (const mode of ["sp","scenario"]) {
-  const input = toInput(profile);
-  if (mode === "scenario") input.scenario = scenario;
+const scenario = {
+  ...defaults,
+  events: true,
+  counts: {
+    ...defaults.counts,
+    audition: 3, item: 4, drink: 4, delete: 2, change: 1, customize: 2, shop: 2, buy: 2,
+    activity: 3, present: 3, school: 2, normalLesson: 2, spDeck20: 2, cardGet: 12, cardUpgrade: 4,
+  },
+};
+const cases = [
+  { mode: "sp-qualifier", goal: "qualifier_stable", useScenario: false },
+  { mode: "sp-final", goal: "final_high", useScenario: false },
+  { mode: "scenario-qualifier", goal: "qualifier_stable", useScenario: true },
+  { mode: "scenario-final", goal: "final_high", useScenario: true },
+];
+for (const { mode, goal, useScenario } of cases) {
+  const input = { ...toInput(profile), goal };
+  if (useScenario) input.scenario = scenario;
   const reference = search(input);
   assert.ok(reference.decks.length === 3);
   const runs = Array.from({length:20}, () => {

@@ -36,28 +36,36 @@ const hasResearch = existsSync(resolve(root, "gakumas-research/recent-hif.json")
 
 test("H.I.F編成評価棚卸しスクリプトが実データで目標比較とMarkdown出力を再現する", { skip: !hasResearch }, () => {
   const report = runAudit(root);
+  assert.equal(report.meta.logicVersion, "hif-0.6.3");
   assert.equal(report.coverage.totalCards, 222);
   assert.equal(report.coverage.eligibleIdols, 167);
   assert.equal(report.idolAudit.length, 7);
   assert.equal(report.cardAudit.length, FEATURED_CARD_IDS.length);
   assert.equal(report.comparisons.length, 3);
-  assert.ok(report.coverage.staminaEvaluatedCards > report.coverage.staminaUnevaluatedCards);
-  assert.equal(report.coverage.unevaluatedSlotCounts.lesson_bonus ?? 0, 0);
+  assert.equal(report.coverage.staminaUnevaluatedCards, 0);
+  assert.ok(report.coverage.staminaEvaluatedCards >= 34);
+  for (const cat of ["lesson_bonus", "produce_point", "uneval_stamina", "hif_activity", "hif_present", "school_event", "hif_deck20_sp", "end_lesson_other", "plan_synergy"]) {
+    assert.equal(report.coverage.unevaluatedSlotCounts[cat] ?? 0, 0, `${cat} が未評価に残っていない`);
+  }
   assert.equal(report.coverage.mappedActionZeroCountSlots, 0);
   for (const comp of report.comparisons) {
     assert.equal(comp.fullNormal.qualifier_stable.top.length, 3);
     assert.equal(comp.fullScenario.final_high.top.length, 3);
+    assert.equal(comp.awake2vs3Identical, false);
+    assert.equal(comp.fullNormal.sameTop1, false);
+    assert.equal(comp.fullScenario.sameTop1, false);
   }
-  assert.ok(report.comparisons.some(comp => !comp.awake2vs3Identical));
   const md = renderMarkdown(report);
   assert.ok(md.includes("## 1. 現行の採点対象・必要Lv・発動条件・配点"));
   assert.ok(md.includes("## 5. 同一手持ち・育成条件での「選抜安定」vs「本戦高評価」比較"));
-  assert.ok(md.includes("## 6. 攻略上の推奨編成との差分切り分け・改修候補・未確認の仮定"));
+  assert.ok(md.includes("## 6. 攻略上の推奨編成との差分切り分け・改修状況・未確認の仮定"));
 });
 
-test("監査結果に現在のSP回数と旧版を上書きしない出力先を記載する", { skip: !hasResearch }, () => {
+test("監査結果に現在のSP回数・目標分離・旧版を上書きしない出力先を記載する", { skip: !hasResearch }, () => {
   const md = renderMarkdown(runAudit(root));
   assert.match(md, /SP終了時上昇・レッスンボーナス換算に4回分を適用/);
-  assert.match(md, /eval-audit-p0\.md/);
+  assert.match(md, /eval-audit-issue-15\.md/);
+  assert.match(md, /選抜限定Pポイント・割引は非計上/);
+  assert.match(md, /#5（実機照合）待ち/);
   assert.doesNotMatch(md, /1回分しか計上されない|eval-audit-issue-1\.md/);
 });
