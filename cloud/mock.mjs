@@ -1,15 +1,33 @@
-// Separate IAM-only Cloud Run service. No outbound calls and no data access.
+// Cloud Run must require IAM invocation by the queue service account only.
+// Queue headers are routing checks, never a substitute for Cloud Run authentication.
 import {createServer} from "node:http";
-createServer(async(req,res)=>{
-  if(req.method!=="POST" || req.url!=="/mock" ||
-     req.headers["x-cloudtasks-queuename"]!=="analysis-mock") return res.writeHead(403).end();
-  let body="";
-  for await (const chunk of req) {
-    body+=chunk;
-    if(body.length>256) return res.writeHead(413).end();
-  }
-  if(body!=='{"mode":"mock"}') return res.writeHead(400).end();
-  const result={mode:"mock",ai:false,costYen:0,drafts:[]};
-  console.log(JSON.stringify(result));
-  res.writeHead(200,{"Content-Type":"application/json"}).end(JSON.stringify(result));
-}).listen(Number(process.env.PORT||8080),"0.0.0.0");
+import {pathToFileURL} from "node:url";
+import {createApi} from "./data.mjs";
+
+export function worker(api,queue) {
+  return createServer(async(req,res)=>{
+    if (!queue || req.method!=="POST" || req.headers["x-cloudtasks-queuename"]!==queue)
+      return res.writeHead(403).end();
+    const chunks=[];
+    let size=0;
+    for await (const chunk of req) {
+      size+=chunk.length;
+      if (size>1024) return res.writeHead(413).end();
+      chunks.push(chunk);
+    }
+    let body;
+    try { body=JSON.parse(Buffer.concat(chunks).toString()); }
+    catch { return res.writeHead(400).end(); }
+    if (req.url==="/mock" && body?.mode==="mock")
+      return res.writeHead(200,{"Content-Type":"application/json"}).end(JSON.stringify({mode:"mock",ai:false,costYen:0,drafts:[]}));
+    if (req.url!=="/analysis" || !Number.isSafeInteger(body?.id) || !Number.isSafeInteger(body.attempt) ||
+        typeof body.master!=="string" || typeof body.requestKey!=="string") return res.writeHead(400).end();
+    try { await api.processTask(body); res.writeHead(204).end(); }
+    catch { res.writeHead(503).end(); }
+  });
+}
+
+if (import.meta.url===pathToFileURL(process.argv[1]).href) {
+  const queue=process.env.ANALYSIS_QUEUE_NAME || "analysis-mock";
+  worker(createApi(),queue).listen(Number(process.env.PORT || 8080),"0.0.0.0");
+}
