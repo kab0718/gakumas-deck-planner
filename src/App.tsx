@@ -72,6 +72,7 @@ function Backup({ profile, knowledge, restore, apply }: { profile: Profile; know
   </main>;
 }
 
+const showKnowledge = import.meta.env.DEV || import.meta.env.MODE === "cloud";
 const tabs = ["編成を探す","手持ち","保存と復元","攻略情報"] as const;
 export function App() {
   const [initial] = useState(readProfile);
@@ -156,7 +157,7 @@ export function App() {
     <header>
       <div className="bar">
         <div className="brand"><span><Icon name="deck"/></span>学マス編成プランナー</div>
-        <nav>{tabs.filter(t => import.meta.env.DEV || t !== "攻略情報").map(t => <button key={t} aria-current={t === tab ? "page" : undefined} onClick={() => navigate(t)}>
+        <nav>{tabs.filter(t => showKnowledge || t !== "攻略情報").map(t => <button key={t} aria-current={t === tab ? "page" : undefined} onClick={() => navigate(t)}>
           {t}{t === "手持ち" && <small>{Object.keys(profile.owned).length}</small>}</button>)}</nav>
         {import.meta.env.MODE !== "cloud" && <a href="?spec" target="_blank" rel="noreferrer"><Icon name="book"/>仕様書</a>}
       </div>
@@ -178,7 +179,7 @@ export function App() {
       {locked && <p className="notice" role="alert">保存データを読み込めません。元の値を保護するため自動保存を停止し、初期状態で表示しています。「保存と復元」から正常なバックアップを読み込めます。</p>}
       {error && <p className="notice" role="alert">{error} <button onClick={() => update(profile)}>再試行</button></p>}
       {cacheWarning && <p className="notice">{cacheWarning}</p>}
-      {import.meta.env.DEV && tab === "攻略情報" ? <KnowledgePanel current={knowledge} selection={s} apply={data => commitEdition(profile,data)}/> :
+      {showKnowledge && tab === "攻略情報" ? <KnowledgePanel current={knowledge} selection={s} apply={data => commitEdition(profile,data)}/> :
         tab === "保存と復元" ? <Backup profile={profile} knowledge={knowledge} apply={k=>commitEdition(profile,k)} restore={(p,k) => commitEdition(p,k,true)}/> :
         tab === "手持ち" ? <Inventory profile={profile} update={update} done={() => navigate(tabs[0])}/> :
         <main className="planner">

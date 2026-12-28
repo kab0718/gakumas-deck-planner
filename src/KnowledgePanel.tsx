@@ -44,6 +44,7 @@ type Props = { current?: Knowledge; selection: Selection; apply: (data: Knowledg
 
 const date = (stamp: string) => new Date(stamp).toLocaleString("ja-JP");
 const stale = (stamp?: string) => !!stamp && Date.now() - Date.parse(stamp) > 30 * 86400000;
+const cloud = import.meta.env.MODE === "cloud";
 const path = "/api/knowledge";
 
 const sourceStatusLabel: Record<SourceItem["status"], string> = {
@@ -61,7 +62,7 @@ const errorKindLabel: Record<string, string> = {
 async function request(route = "", body?: object) {
   const response = await fetch(path + route + "?master=" + encodeURIComponent(version), {
     method: body ? "POST" : "GET",
-    headers: { ...(import.meta.env.DEV ? { "X-Gakumas": "local" } : {}), "Content-Type": "application/json" },
+    headers: { ...(cloud ? { "X-Planner": "knowledge" } : { "X-Gakumas": "local" }), "Content-Type": "application/json" },
     body: body ? JSON.stringify(body) : undefined,
     signal: AbortSignal.timeout(8000),
     cache: "no-store",
@@ -163,7 +164,7 @@ export function KnowledgePanel({ current, selection, apply }: Props) {
     <div className="heading"><h1>攻略情報</h1><button disabled={busy} onClick={() => run(refresh)}>状態を確認</button></div>
     <p>
       端末で適用中　{current ? "v" + current.version + " ・ " + current.rules.length + "件" : "補正なし"}
-      　／　{extractor?.aiEnabled
+      　／　{cloud ? "手入力のみ（外部AI無効）" : extractor?.aiEnabled
         ? `Gemini API有効（${extractor.modelVersion} ・ 上限 ¥${extractor.maxCostYen} ・ 1回${maxPerRun}件まで）`
         : `外部AI無効（オフライン検証 ・ 上限0円 ・ 1回${maxPerRun}件まで）`}
     </p>
@@ -172,8 +173,8 @@ export function KnowledgePanel({ current, selection, apply }: Props) {
 
     <section className="sheet sources-sheet">
       <div className="heading">
-        <h2>情報源と一括更新 <small>{sources.length}件登録</small></h2>
-        <div className="inline-actions">
+        <h2>情報源{!cloud && "と一括更新"} <small>{sources.length}件登録</small></h2>
+        {!cloud && <div className="inline-actions">
           <label className="inline-check"><input type="checkbox" checked={forceRun} onChange={e => {
             setForceRun(e.target.checked);
             runRequestId.current = crypto.randomUUID();
@@ -189,7 +190,7 @@ export function KnowledgePanel({ current, selection, apply }: Props) {
             runRequestId.current = crypto.randomUUID();
             setMessage(`${activeSelected.length}件の更新を受け付けました。`);
           })}>選択して更新（{activeSelected.length} / {maxPerRun}件）</button>
-        </div>
+        </div>}
       </div>
 
       <form className="source-form" onSubmit={e => {
@@ -214,7 +215,7 @@ export function KnowledgePanel({ current, selection, apply }: Props) {
         <button disabled={busy || !data}>情報源を追加</button>
       </form>
 
-      {!sources.length && !!data?.examples?.length && <div className="examples">
+      {!cloud && !sources.length && !!data?.examples?.length && <div className="examples">
         <p>初回は下の検証用サンプルURLを登録して、一括更新・失敗時の保留・承認・旧版復帰を試せます（外部通信なし）。</p>
         <button disabled={busy} onClick={() => run(async () => {
           let latest: State | undefined;
@@ -234,9 +235,9 @@ export function KnowledgePanel({ current, selection, apply }: Props) {
           const checked = activeSelected.includes(src.id);
           return <div className={"source-row" + (checked ? " checked" : "")} key={src.id}>
             <label className="source-pick">
-              <input type="checkbox" checked={checked}
+              {!cloud && <input type="checkbox" checked={checked}
                 disabled={!checked && activeSelected.length >= maxPerRun}
-                onChange={() => toggleSource(src.id)}/>
+                onChange={() => toggleSource(src.id)}/>}
               <span>
                 <b>{src.title}</b>
                 <small>{src.kind === "youtube" ? "YouTube" : "記事"} ・ {goals[src.goal]} ・ 状態: {sourceStatusLabel[src.status]}{src.errorKind ? `（${errorKindLabel[src.errorKind] ?? src.errorKind}）` : ""}</small>
@@ -302,7 +303,7 @@ export function KnowledgePanel({ current, selection, apply }: Props) {
               if (next === "helper" && partnerSlot === "helper") setPartnerSlot("owned");
             }}><option value="helper">助っ人</option><option value="owned">自前</option></select></label>
           </div>
-          {import.meta.env.MODE === "rehearsal" && <details>
+          {(cloud || import.meta.env.MODE === "rehearsal") && <details>
             <summary>育成段階と相方の条件（任意）</summary>
             <label>Pアイドル<select name="idolId"><option value="">指定なし</option>
               {idols.filter(i=>i.plan===plan).map(i=><option key={i.id} value={i.id}>{i.person}「{i.title}」</option>)}

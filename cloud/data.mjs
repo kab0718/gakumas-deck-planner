@@ -4,6 +4,9 @@ import {createHash} from "node:crypto";
 import {verify} from "./shared/src/master.ts";
 import {createSync} from "./shared/backend/syncCore.ts";
 
+import {createApi as createKnowledge} from "./shared/backend/knowledge.ts";
+import {repository} from "./shared/backend/repository.ts";
+
 const version="hif-test-1";
 const project=process.env.GOOGLE_CLOUD_PROJECT;
 const hash="998c3514f2e38c2f11283f813f223a6561629b6c55b0e9bde352c65c9ebf783f";
@@ -11,7 +14,7 @@ const index=rows=>Object.fromEntries(rows.map(row=>[row.id,row]));
 
 function createDatabase(){
   if (!/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(project ?? "")) throw Error("Set GOOGLE_CLOUD_PROJECT to a valid project ID");
-  return new Firestore({projectId:project});
+  return new Firestore({projectId:project,ignoreUndefinedProperties:true});
 }
 
 export function createApi(db=createDatabase(),auth=new GoogleAuth({
@@ -19,6 +22,25 @@ export function createApi(db=createDatabase(),auth=new GoogleAuth({
   revision=process.env.PRIVATE_VERSION,sha=process.env.PRIVATE_SHA256) {
   if ((revision || sha) && (!/^[a-f0-9]{40}$/.test(revision) || !/^[a-f0-9]{64}$/.test(sha)))
     throw Error("Invalid private master configuration");
+  function services(meta,cards,idols,seed=[]) {
+    const master={revision:meta.version,cards:index(cards),idols:index(idols)};
+    const sync=createSync([master],db,meta.version===version ? "cloud":"personal",
+      headers=>headers.get("X-Planner")==="sync");
+    const collection="knowledge";
+    const knowledge=createKnowledge([master],repository(db,collection,seed),undefined,undefined,true);
+    async function currentEdition() {
+      const ref=db.collection(collection).doc(meta.version);
+      const edition=await db.runTransaction(async tx=>{
+        const id=(await tx.get(ref)).get("current");
+        if (!id) return seed[0] ?? {id:0,rules:[]};
+        const row=(await tx.get(ref.collection("editions").doc(String(id)))).data();
+        if (row?.id!==id) throw Error("Missing edition");
+        return row;
+      });
+      return {...edition,master:meta.version,version:edition.id};
+    }
+    return {sync,knowledge,currentEdition};
+  }
   let personal;
   async function loadPersonal(){
     if (personal) return personal;
@@ -27,9 +49,7 @@ export function createApi(db=createDatabase(),auth=new GoogleAuth({
     const meta=JSON.parse(encoded);
     if (meta.version!==revision || meta.sha256!==sha) throw Error("Unexpected private master");
     const {cards,idols}=await verify({meta,raw});
-    const sync=createSync([{revision,cards:index(cards),idols:index(idols)}],db,"personal",
-      headers=>headers.get("X-Planner")==="sync");
-    personal={raw,meta,sync};
+    personal={raw,meta,...services(meta,cards,idols)};
     return personal;
   }
   let sample;
@@ -43,14 +63,19 @@ export function createApi(db=createDatabase(),auth=new GoogleAuth({
     const edition=editions.find(e=>e.id===current);
     if (!edition || edition.id!==3 || edition.rules.length) throw Error("Invalid edition");
     const meta={version,sha256:hash,format:"sample-1",counts:{cards:cards.length,idols:idols.length},edition:current};
-    const sync=createSync([{revision:version,cards:index(cards),idols:index(idols)}],db,"cloud",
-      headers=>headers.get("X-Planner")==="sync");
-    sample={raw,meta,sync,edition};
+    const seed=editions.map(({id,created_at,rules})=>({id,created_at,rules})).sort((a,b)=>b.id-a.id);
+    sample={raw,meta,...services(meta,cards,idols,seed)};
     return sample;
+  }
+  async function sampleManifest() {
+    const selected=await load();
+    return {...selected.meta,edition:(await selected.currentEdition()).id};
   }
   return async (req,res)=>{
     const path=req.url.split("?")[0];
-    if (path==="/api/sync") {
+    const knowledge=path==="/api/knowledge" || path.startsWith("/api/knowledge/");
+    if (path==="/api/sync" || knowledge || path==="/api/edition/current") {
+      if (path==="/api/edition/current" && req.method!=="GET") return res.writeHead(405).end();
       if (!["GET","POST"].includes(req.method)) return res.writeHead(405).end();
       const origin="https://"+req.headers.host;
       if (req.method==="POST" && req.headers.origin!==origin) return res.writeHead(403).end();
@@ -63,11 +88,16 @@ export function createApi(db=createDatabase(),auth=new GoogleAuth({
       }
       const request=new Request(origin+req.url,{method:req.method,headers:req.headers,
         body:req.method==="POST"?Buffer.concat(chunks):undefined});
-      const requested=new URL(request.url).searchParams.get("master");
+      const requested=new URL(request.url).searchParams.get("master") ??
+        (path==="/api/edition/current" ? revision || version : null);
       const selected=requested===version ? await load() :
         revision && requested===revision ? await loadPersonal() : undefined;
       if (!selected) return res.writeHead(404).end();
-      const result=await selected.sync(request);
+      if (path==="/api/edition/current") {
+        res.setHeader("Content-Type","application/json");
+        return res.end(JSON.stringify(await selected.currentEdition()));
+      }
+      const result=await (knowledge ? selected.knowledge : selected.sync)(request);
       res.writeHead(result.status,{"Content-Type":"application/json"});
       return res.end(await result.text());
     }
@@ -83,13 +113,9 @@ export function createApi(db=createDatabase(),auth=new GoogleAuth({
     if (revision && path==="/api/master/"+revision) return res.end((await loadPersonal()).raw);
     switch(path){
       case "/api/sample":return res.end(JSON.stringify({mode:"sample",ai:false,sync:true}));
-      case "/api/master/active":return res.end(JSON.stringify((await (revision?loadPersonal():load())).meta));
-      case "/api/sample-master/active":return res.end(JSON.stringify((await load()).meta));
+      case "/api/master/active":return res.end(JSON.stringify(revision ? (await loadPersonal()).meta : await sampleManifest()));
+      case "/api/sample-master/active":return res.end(JSON.stringify(await sampleManifest()));
       case "/api/master/"+version:return res.end((await load()).raw);
-      case "/api/edition/current":
-        if (revision && new URL(req.url,"https://localhost").searchParams.get("master")!==version)
-          return res.writeHead(404).end();
-        return res.end(JSON.stringify((await load()).edition));
       default:return res.writeHead(404).end();
     }
   };

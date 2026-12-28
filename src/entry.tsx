@@ -13,6 +13,7 @@ if (import.meta.env.MODE !== "cloud" && (new URLSearchParams(location.search).ha
     try {
       if (import.meta.env.MODE === "cloud" && sample) await (await import("./terminal.ts")).bootSample();
       else await (await import("./terminal.ts")).boot();
+      if (import.meta.env.MODE === "cloud") await (await import("./terminal.ts")).refreshEdition();
     } catch (error) {
       root.textContent = "データを開けません。保存内容は保持しています。"+
         (error instanceof Error ? error.message : "");

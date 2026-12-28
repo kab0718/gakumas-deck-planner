@@ -24,6 +24,9 @@ test("IAP protects HTML, assets and sample API",async t=>{
   const get=(path,jwt)=>fetch("http://127.0.0.1:"+server.address().port+path,{headers:{
     "X-Gakumas":"local","X-Goog-Authenticated-User-Email":"accounts.google.com:owner@example.org",
     ...(jwt && {"X-Goog-IAP-JWT-Assertion":jwt})}});
+  for (const path of ["/api/knowledge","/api/knowledge/sources","/api/knowledge/restore","/api/edition/current"])
+    for (const jwt of [undefined,token({email:"other@example.org"})])
+      assert.equal((await get(path,jwt)).status,403);
   const assets=await readdir(new URL("./public/assets",import.meta.url));
   assert.ok(assets.length);
   for (const path of ["/","/api/sample","/assets/"+assets[0]]) {
@@ -48,10 +51,11 @@ test("sample data, image, edition and guarded Firestore synchronization",async t
     collection(name){
       if(name==="sampleMasters") return {doc:id=>({get:async()=>({data:()=>({raw,
         history:JSON.stringify({current:3,editions:[{id:3,rules:[]}]})})})})};
+      if(name==="knowledge") return {doc:()=>({})};
       assert.equal(name,"sampleProfiles");
       return {doc:id=>({collection:()=>({doc:key=>key})})};
     },
-    runTransaction:fn=>fn({get:async()=>({docs:Array.from(records,([id,v])=>({id,data:()=>v}))}),
+    runTransaction:fn=>fn({get:async()=>({get:()=>undefined,docs:Array.from(records,([id,v])=>({id,data:()=>v}))}),
       set:(key,v)=>records.set(key,v)})
   };
   const server=sampleServer(async jwt=>jwt==="test",createApi(db,{request:async()=>({data:"<svg/>"})}))
@@ -99,7 +103,7 @@ test("private catalog is pinned, gated and isolated from sample profiles",async 
       assert.equal(name,"privateProfiles");
       return {doc:id=>{assert.equal(id,revision);return {collection:()=>({doc:key=>key})};}};
     },
-    runTransaction:fn=>fn({get:async()=>({docs:Array.from(records,([id,v])=>({id,data:()=>v}))}),
+    runTransaction:fn=>fn({get:async()=>({get:()=>undefined,docs:Array.from(records,([id,v])=>({id,data:()=>v}))}),
       set:(key,v)=>records.set(key,v)})
   };
   const server=sampleServer(async jwt=>jwt==="owner",createApi(db,{},revision,sha256)).listen(0,"127.0.0.1");
@@ -116,11 +120,110 @@ test("private catalog is pinned, gated and isolated from sample profiles",async 
   corrupt=false;
   assert.deepEqual(await (await get("master/active")).json(),meta);
   assert.equal(await (await get("master/"+revision)).text(),raw);
-  for (const path of ["master/"+"b".repeat(40),"edition/current","sync?master=unknown"])
+  for (const path of ["master/"+"b".repeat(40),"edition/current?master=unknown","sync?master=unknown"])
     assert.equal((await get(path)).status,404);
   assert.equal((await get(sync,[{key:"card:A",base:0,value:{level:1}}])).status,422);
   const changes=[{key:"card:test-card",base:0,value:{level:4}},
     {key:"idol:test-idol",base:0,value:{training:1,awakening:2}}];
   assert.equal((await get(sync,changes)).status,200);
   assert.equal(Object.keys(await (await get(sync)).json()).length,2);
+});
+
+// Model document reads separately from ordered subcollection queries.
+function knowledgeStore() {
+  const rows=new Map();
+  const collection=path=>({
+    doc:id=>({path:path+"/"+id,collection:key=>collection(path+"/"+id+"/"+key)}),
+    orderBy:()=>({prefix:path+"/"})
+  });
+  const snapshot=value=>({data:()=>structuredClone(value),get:key=>value?.[key]});
+  return {collection,runTransaction:fn=>fn({
+    get:async ref=>ref.prefix ? {docs:[...rows].filter(([key])=>key.startsWith(ref.prefix))
+      .map(([,value])=>value).sort((a,b)=>b.id-a.id).map(snapshot)} : snapshot(rows.get(ref.path)),
+    set:(ref,value)=>rows.set(ref.path,structuredClone(value)),
+    delete:ref=>rows.delete(ref.path)
+  })};
+}
+
+test("cloud manual knowledge, conflicts, three generations and master isolation",async t=>{
+  const revision="a".repeat(40);
+  const raw=JSON.stringify({format:"hif-device-1",data:{version:revision,images:{},
+    cards:[{id:"personal",plan:"sense",max:5,caps:[1,2,3,4,5],changes:[],modifiers:[]}],
+    idols:[{id:"idol",plan:"sense",trainingMax:6,awakeningMax:4,person:"Test",stats:{},training:[],awakening:[]}]}});
+  const sha256=createHash("sha256").update(raw).digest("hex");
+  const meta=JSON.stringify({version:revision,format:"hif-device-1",sha256,counts:{cards:1,idols:1}});
+  const masters={privateMasters:{raw,meta},sampleMasters:{raw:JSON.stringify({version,cards,idols}),
+    history:JSON.stringify({current:3,editions:[1,2,3].map(id=>({id,rules:[],created_at:"2026-01-01"}))})}};
+  const store=knowledgeStore();
+  const db={...store,collection:name=>masters[name] ?
+    {doc:()=>({get:async()=>({data:()=>masters[name]})})} : store.collection(name)};
+  let api=createApi(db,{},revision,sha256);
+  const server=sampleServer(async jwt=>jwt==="owner",(req,res)=>api(req,res)).listen(0,"127.0.0.1");
+  t.after(()=>server.close());
+  await once(server,"listening");
+  const host="127.0.0.1:"+server.address().port;
+  async function call(action="",body,status=200,master=revision,headers={}) {
+    const path=action==="current" ? "edition/current":"knowledge"+action;
+    const response=await fetch("http://"+host+"/api/"+path+(master?"?master="+master:""),{
+      method:body?"POST":"GET",body:body && JSON.stringify(body),headers:{
+        "X-Goog-IAP-JWT-Assertion":"owner","Content-Type":"application/json",
+        Origin:"https://"+host,"X-Planner":"knowledge",...headers}});
+    const text=await response.text();
+    assert.equal(response.status,status,path+" "+text.slice(0,100));
+    return text && JSON.parse(text);
+  }
+  const source={title:"記事",url:"https://example.com/test",goal:"qualifier_stable"};
+  for (const headers of [{"X-Goog-IAP-JWT-Assertion":"other"},{"X-Goog-IAP-JWT-Assertion":""},
+    {Origin:"https://other.invalid"},{"X-Planner":"sync"},{"Content-Type":"text/plain"}])
+    await call("/sources",source,403,revision,headers);
+  await call("/runs",{},404);
+  await call("",undefined,404,"unknown");
+  assert.equal((await call()).sources.length,0);
+  assert.equal((await call("/sources",source,201)).sources.length,1);
+  const rule={...source,idolId:"idol",minTraining:3,minAwakening:1,minLimitBreak:2,cardId:"personal",minLevel:3,planId:"sense",modeId:"hif",slot:"helper",
+    direction:"recommend",position:"第1章",reason:"検証"};
+  const draft={rule,requestKey:"manual-001"};
+  const {id,status}=await call("",draft,202);
+  assert.equal(status,"pending");
+  assert.equal((await call("",draft,202)).id,id);
+  assert.equal((await call("",draft,202,version)).status,"failed");
+  assert.equal((await call("current",undefined,200,"")).version,0);
+  const first=await call("/"+id+"/approve",{base:0});
+  await call("/remove",{base:0,sourceId:source.url},409);
+  api=createApi(db,{},revision,sha256);
+  assert.deepEqual((await call("current")).rules,first.rules);
+  assert.equal(first.rules[0].cardId,"personal");
+  assert.equal(first.rules[0].minTraining,3);
+  const sample=await call("",undefined,200,version);
+  assert.equal(sample.version,3);
+  assert.deepEqual(sample.previous.map(e=>e.id),[2,1]);
+  assert.deepEqual(sample.rules,[]);
+  assert.deepEqual(sample.sources,[]);
+  const updatedSample=await call("/restore",{base:3,edition:2},200,version);
+  const manifest=await fetch("http://"+host+"/api/sample-master/active",{
+    headers:{"X-Goog-IAP-JWT-Assertion":"owner"}});
+  assert.equal((await manifest.json()).edition,updatedSample.version);
+  assert.deepEqual((await call("current")).rules,first.rules);
+  const removed=await call("/remove",{base:first.version,sourceId:source.url});
+  assert.deepEqual((await call("current")).rules,[]);
+  const restored=await call("/restore",{base:removed.version,edition:first.version});
+  assert.deepEqual(restored.rules,first.rules);
+  assert.ok(restored.version>removed.version);
+  const oldest=restored.previous[2].id;
+  const latest=await call("/restore",{base:restored.version,edition:oldest});
+  assert.equal(latest.previous.length,3);
+  assert.deepEqual(latest.rules,[]);
+  await call("/restore",{base:latest.version,edition:oldest},404);
+});
+
+test("two instances cannot overwrite concurrent edits to the same master",async()=>{
+  const {repository}=await import("./shared/backend/repository.ts");
+  const db=knowledgeStore();
+  const a=repository(db,"knowledge"), b=repository(db,"knowledge");
+  const stale=await b.load(version);
+  const next=await a.load(version);
+  next.sequence=42;
+  await a.save(version,next);
+  await assert.rejects(b.save(version,stale),{status:409});
+  assert.equal((await b.load(version)).sequence,42);
 });

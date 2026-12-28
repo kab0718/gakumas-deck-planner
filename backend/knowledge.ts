@@ -103,7 +103,7 @@ function clean(input:unknown):Memo {
   }
   return {...rule,url:canonical(raw.url)} as Memo;
 }
-class Failure extends Error {
+export class Failure extends Error {
   status:number;
   constructor(status:number,message="入力または対象を確認してください。") { super(message); this.status=status; }
 }
@@ -133,7 +133,7 @@ function publicItem<T extends {requestKey:string}>({requestKey:_,...rest}:T) { r
 export function createApi(masters:Master[], repo:Repository=memory(),
     enqueue:(task:()=>Promise<void>)=>void=task=>queueMicrotask(()=>{
       void task().catch(()=>console.error("試験用ジョブを完了できません。受付IDで状態を確認してください。"));
-    }), extractor:Extractor=fixture) {
+    }), extractor:Extractor=fixture, manualOnly=false) {
   // Local single-process transaction queue. Always read fresh state before an approval or job.
   let tail = Promise.resolve();
   const scheduledRuns = new Set<string>();
@@ -270,6 +270,7 @@ export function createApi(masters:Master[], repo:Repository=memory(),
     const revision=url.searchParams.get("master") ?? b.master;
     if (!revision) throw new Failure(422);
     const m=requireItem(masters.find(v=>v.revision===revision));
+    if (manualOnly && /^\/api\/knowledge\/(runs|migrate)(\/|$)/.test(path)) throw new Failure(404);
     const data=await repo.load(m.revision);
     const active=data.editions[0];
     const action=path.slice("/api/knowledge".length);
@@ -283,8 +284,8 @@ export function createApi(masters:Master[], repo:Repository=memory(),
           ...publicItem(r),
           stalled:["queued","running"].includes(r.status) && !scheduledRuns.has(m.revision+":"+r.id) &&
             !jobs.some(([k,jid])=>k==="run" && jid===r.id),
-        })),otherMasters,examples,
-        extractor:{mode:"fixture",aiEnabled:false,maxSourcesPerRun:5,maxCostYen:extractor.budget,
+        })),otherMasters,examples:manualOnly ? [] : examples,
+        extractor:{mode:manualOnly ? "manual":"fixture",aiEnabled:false,maxSourcesPerRun:5,maxCostYen:extractor.budget,
           estimatedYenPerSource:extractor.cost,modelVersion:"offline-fixture-v1",promptVersion:"extract-v1"}};
     }
     if (method==="GET" && !action) return Response.json(await state());
@@ -294,7 +295,8 @@ export function createApi(masters:Master[], repo:Repository=memory(),
       if (existing) return existing;
       const draft:Draft={id:++data.sequence,requestKey:key,rule:clean(rule),status:"queued",checkedAt:now()};
       data.updates.unshift(draft);
-      jobs.push(["manual",draft.id]);
+      if (manualOnly) check(draft,m);
+      else jobs.push(["manual",draft.id]);
       return draft;
     }
     let status=200, body:unknown;
@@ -367,7 +369,8 @@ export function createApi(masters:Master[], repo:Repository=memory(),
       } else {
         if (d.status==="failed") {
           d.status="queued"; delete d.problem; delete d.errorKind;
-          jobs.push(["manual",d.id]);
+          if (manualOnly) check(d,m);
+          else jobs.push(["manual",d.id]);
         }
         status=202;
         body=publicItem(d);
@@ -402,7 +405,7 @@ export function createApi(masters:Master[], repo:Repository=memory(),
   return async (request:Request) => {
     try {
       const url=new URL(request.url), headers=request.headers;
-      if (headers.get("X-Gakumas")!=="local" || ![null,"same-origin"].includes(headers.get("Sec-Fetch-Site")) ||
+      if ((manualOnly ? headers.get("X-Planner")!=="knowledge" : headers.get("X-Gakumas")!=="local") || ![null,"same-origin"].includes(headers.get("Sec-Fetch-Site")) ||
           (headers.has("Origin") && headers.get("Origin")!==url.origin) ||
           (request.method!=="GET" && headers.get("Content-Type")?.split(";")[0].trim().toLowerCase()!=="application/json")) throw new Failure(403);
       const b=request.method==="GET" ? {} : await request.json().catch(()=>null);
