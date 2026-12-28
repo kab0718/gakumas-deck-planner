@@ -10,16 +10,12 @@ export const sampleServer = (authorize,api) => createServer(async (req,res) => {
   res.setHeader("X-Content-Type-Options","nosniff");
   res.setHeader("Content-Security-Policy","default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
   if (!await authorize(req.headers["x-goog-iap-jwt-assertion"])) return res.writeHead(403).end();
-  if (api && req.url.startsWith("/api/")) {
+  if (req.url.startsWith("/api/")) {
     try { return await api(req,res); }
     catch { return res.writeHead(503).end(); }
   }
   if (!["GET","HEAD"].includes(req.method)) return res.writeHead(405).end();
   const path = req.url.split("?")[0];
-  if (path === "/api/sample") {
-    res.setHeader("Content-Type","application/json");
-    return res.end('{"mode":"sample","ai":false,"sync":false}');
-  }
   const file = path === "/" ? "/index.html" : path;
   if (file !== "/index.html" && !/^\/assets\/[\w.-]+\.(js|css)$/.test(file))
     return res.writeHead(404).end();

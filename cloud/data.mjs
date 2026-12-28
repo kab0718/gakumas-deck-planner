@@ -1,6 +1,7 @@
 import {Firestore} from "@google-cloud/firestore";
 import {GoogleAuth} from "google-auth-library";
 import {createHash} from "node:crypto";
+import {verify} from "./shared/src/master.ts";
 import {createSync} from "./shared/backend/syncCore.ts";
 
 const version="hif-test-1";
@@ -14,7 +15,23 @@ function createDatabase(){
 }
 
 export function createApi(db=createDatabase(),auth=new GoogleAuth({
-  scopes:["https://www.googleapis.com/auth/devstorage.read_only"]})) {
+  scopes:["https://www.googleapis.com/auth/devstorage.read_only"]}),
+  revision=process.env.PRIVATE_VERSION,sha=process.env.PRIVATE_SHA256) {
+  if ((revision || sha) && (!/^[a-f0-9]{40}$/.test(revision) || !/^[a-f0-9]{64}$/.test(sha)))
+    throw Error("Invalid private master configuration");
+  let personal;
+  async function loadPersonal(){
+    if (personal) return personal;
+    const snapshot=await db.collection("privateMasters").doc(revision).get();
+    const {raw,meta:encoded}=snapshot.data();
+    const meta=JSON.parse(encoded);
+    if (meta.version!==revision || meta.sha256!==sha) throw Error("Unexpected private master");
+    const {cards,idols}=await verify({meta,raw});
+    const sync=createSync([{revision,cards:index(cards),idols:index(idols)}],db,"personal",
+      headers=>headers.get("X-Planner")==="sync");
+    personal={raw,meta,sync};
+    return personal;
+  }
   let sample;
   async function load(){
     if (sample) return sample;
@@ -46,7 +63,11 @@ export function createApi(db=createDatabase(),auth=new GoogleAuth({
       }
       const request=new Request(origin+req.url,{method:req.method,headers:req.headers,
         body:req.method==="POST"?Buffer.concat(chunks):undefined});
-      const result=await (await load()).sync(request);
+      const requested=new URL(request.url).searchParams.get("master");
+      const selected=requested===version ? await load() :
+        revision && requested===revision ? await loadPersonal() : undefined;
+      if (!selected) return res.writeHead(404).end();
+      const result=await selected.sync(request);
       res.writeHead(result.status,{"Content-Type":"application/json"});
       return res.end(await result.text());
     }
@@ -59,11 +80,16 @@ export function createApi(db=createDatabase(),auth=new GoogleAuth({
       return res.end(Buffer.from(data));
     }
     res.setHeader("Content-Type","application/json");
+    if (revision && path==="/api/master/"+revision) return res.end((await loadPersonal()).raw);
     switch(path){
       case "/api/sample":return res.end(JSON.stringify({mode:"sample",ai:false,sync:true}));
-      case "/api/master/active":return res.end(JSON.stringify((await load()).meta));
+      case "/api/master/active":return res.end(JSON.stringify((await (revision?loadPersonal():load())).meta));
+      case "/api/sample-master/active":return res.end(JSON.stringify((await load()).meta));
       case "/api/master/"+version:return res.end((await load()).raw);
-      case "/api/edition/current":return res.end(JSON.stringify((await load()).edition));
+      case "/api/edition/current":
+        if (revision && new URL(req.url,"https://localhost").searchParams.get("master")!==version)
+          return res.writeHead(404).end();
+        return res.end(JSON.stringify((await load()).edition));
       default:return res.writeHead(404).end();
     }
   };

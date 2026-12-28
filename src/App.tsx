@@ -162,7 +162,7 @@ export function App() {
       </div>
     </header>
     <div className={personal ? "shell personal" : "shell"}>
-      <div className="meta"><span>{import.meta.env.MODE==="cloud" && terminal() && <img src="/api/images/sample.svg" alt="" width="16" height="16"/>} H.I.F　/　{personal ? "個人用 ・ 調査版 "+personal.date : "検証用の架空データ"}</span>
+      <div className="meta"><span>{import.meta.env.MODE==="cloud" && !personal && terminal() && <img src="/api/images/sample.svg" alt="" width="16" height="16"/>} H.I.F　/　{personal ? "個人用 ・ 調査版 "+personal.date : "検証用の架空データ"}</span>
         <span role="status">{locked || error ? "未保存" : saved ? <><Icon name="check"/>端末に保存済み</> : "この端末に自動保存"}</span>
       </div>
       {warning && <p className="notice" role="alert">{warning} <button onClick={()=>location.reload()}>再試行</button></p>}

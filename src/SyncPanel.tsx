@@ -1,6 +1,6 @@
 import { persist, terminal } from "./terminal.ts";
 import { useEffect, useRef, useState } from "react";
-import { displayName, idolFor, version } from "./catalog.ts";
+import { displayName, idolFor, personal, version } from "./catalog.ts";
 import { validate, type Profile } from "./profile.ts";
 import { merge, reconcile, values, type Change, type Conflict, type Snapshot, type Value } from "./sync.ts";
 
@@ -35,7 +35,7 @@ export function SyncPanel({profile,commit}:{profile:Profile;commit:(next:Profile
     setMessage("同期を停止しました。端末の入力は保持しています");
   }
   const [review,setReview]=useState<Review>();
-  const [message,setMessage]=useState(base ? "同期を確認中":"試験用の同期は未設定です");
+  const [message,setMessage]=useState(base ? "同期を確認中":"同期は未設定です");
   const [busy,setBusy]=useState(false);
   const latest=useRef(profile);
   latest.current=profile;
@@ -133,7 +133,9 @@ export function SyncPanel({profile,commit}:{profile:Profile;commit:(next:Profile
     <div className="heading"><small role="status">{message}</small>
       {base && <button className="link" disabled={busy} onClick={stop}>同期を停止</button>}
       <button disabled={busy} onClick={()=>void sync()}>{base ? "今すぐ同期":"初回差分を確認"}</button></div>
-    <small>{import.meta.env.MODE==="cloud" ? "同期を開始すると、サンプルの手持ちと育成段階を本人用クラウドに保存します。" : "ローカル試験用です。試験用データは一時保存です。"}</small>
+    <small>{import.meta.env.MODE==="cloud"
+      ? (base ? "" : "同期を開始すると、")+(personal ? "" : "サンプルの")+"手持ちと育成段階を本人用クラウドに保存"+(base ? "しています。" : "します。")
+      : "ローカル試験用です。試験用データは一時保存です。"}</small>
     {active && !base && <div className="notice">
       送信 {active.diff.send.length}件 ・ 受信 {Object.keys(active.diff.receive).length}件 ・ 競合 {active.diff.conflicts.length}件
       <p>手持ちと育成段階だけを同期します。競合した項目は選択するまで保留します。</p>

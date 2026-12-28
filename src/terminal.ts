@@ -57,7 +57,7 @@ export function persist(profile?:Profile,sync?:Snapshot|null) {
 }
 
 async function request(path:string) {
-  const response=await fetch("/api/master/"+path,{headers:{"X-Gakumas":"local"},
+  const response=await fetch("/api/master/"+path,{headers:import.meta.env.MODE==="cloud" ? {} : {"X-Gakumas":"local"},
     signal:AbortSignal.timeout(10000),cache:"no-store"});
   if (!response.ok) throw Error("マスターを取得できません。");
   return response;
@@ -141,7 +141,7 @@ export async function bootSample() {
     if (current.meta.sha256!==hash) throw Error("サンプルの版が一致しません。");
   }
   async function fetchSample(key:string) {
-    const response=await fetch("/api/master/"+key,{cache:"no-store",signal:AbortSignal.timeout(10000)});
+    const response=await fetch(key==="active" ? "/api/sample-master/active" : "/api/master/"+key,{cache:"no-store",signal:AbortSignal.timeout(10000)});
     if (!response.ok) throw Error("サンプルを取得できません。");
     return response;
   }
@@ -174,6 +174,7 @@ export async function boot() {
   }
   try {
     const meta:Manifest=await (await request("active")).json();
+    if (import.meta.env.MODE==="cloud" && meta.format==="sample-1" && !current) return bootSample();
     if (!/^[a-f0-9]{40}$/.test(meta.version)) throw Error("マスター版が不正です。");
     const same=current?.meta.version===meta.version;
     if (same && current!.meta.sha256!==meta.sha256) throw Error("同じ版の検証値が変わりました。");

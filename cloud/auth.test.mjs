@@ -18,7 +18,7 @@ test("IAP protects HTML, assets and sample API",async t=>{
       iss:"https://cloud.google.com/iap",aud:"sample",email:"owner@example.org",...extra});
     return data+"."+sign("sha256",Buffer.from(data),{key:privateKey,dsaEncoding:"ieee-p1363"}).toString("base64url");
   }
-  const server=sampleServer(checkOwner("owner@example.org","sample",client)).listen(0,"127.0.0.1");
+  const server=sampleServer(checkOwner("owner@example.org","sample",client),createApi({},{})).listen(0,"127.0.0.1");
   t.after(()=>server.close());
   await once(server,"listening");
   const get=(path,jwt)=>fetch("http://127.0.0.1:"+server.address().port+path,{headers:{
@@ -35,7 +35,7 @@ test("IAP protects HTML, assets and sample API",async t=>{
     }
     assert.equal((await get(path,token())).status,200);
   }
-  for (const path of ["/api/sync","/api/master/active","/__personal/catalog.json","/server.mjs"])
+  for (const path of ["/api/unknown","/__personal/catalog.json","/server.mjs"])
     assert.equal((await get(path,token())).status,404);
 });
 
@@ -77,5 +77,50 @@ test("sample data, image, edition and guarded Firestore synchronization",async t
   assert.equal(records.size,0);
   assert.equal((await get(sync,changes)).status,200);
   assert.equal((await get(sync,[{...changes[0],value:null}])).status,409);
+  assert.equal(Object.keys(await (await get(sync)).json()).length,2);
+});
+
+import {createHash} from "node:crypto";
+test("private catalog is pinned, gated and isolated from sample profiles",async t=>{
+  const revision="a".repeat(40);
+  const raw=JSON.stringify({format:"hif-device-1",data:{version:revision,images:{},
+    cards:[{id:"test-card",max:5,caps:[1,2,3,4,5],changes:[],modifiers:[]}],
+    idols:[{id:"test-idol",person:"Test",stats:{},training:[],awakening:[],trainingMax:6,awakeningMax:4}]}});
+  const sha256=createHash("sha256").update(raw).digest("hex");
+  const meta={version:revision,format:"hif-device-1",sha256,counts:{cards:1,idols:1}};
+  const records=new Map();
+  let corrupt=true;
+  const db={
+    collection(name) {
+      if (name==="privateMasters") return {doc:id=>{
+        assert.equal(id,revision);
+        return {get:async()=>({data:()=>({raw:corrupt?raw+" ":raw,meta:JSON.stringify(meta)})})};
+      }};
+      assert.equal(name,"privateProfiles");
+      return {doc:id=>{assert.equal(id,revision);return {collection:()=>({doc:key=>key})};}};
+    },
+    runTransaction:fn=>fn({get:async()=>({docs:Array.from(records,([id,v])=>({id,data:()=>v}))}),
+      set:(key,v)=>records.set(key,v)})
+  };
+  const server=sampleServer(async jwt=>jwt==="owner",createApi(db,{},revision,sha256)).listen(0,"127.0.0.1");
+  t.after(()=>server.close());
+  await once(server,"listening");
+  const host="127.0.0.1:"+server.address().port;
+  const get=(path,changes,jwt="owner")=>fetch("http://"+host+"/api/"+path,{
+    method:changes?"POST":"GET",body:changes&&JSON.stringify(changes),headers:{"X-Goog-IAP-JWT-Assertion":jwt,
+      "Content-Type":"application/json","X-Planner":"sync",Origin:"https://"+host}});
+  const sync="sync?master="+revision;
+  for(const path of ["master/active","master/"+revision,sync])
+    assert.equal((await get(path,undefined,"")).status,403);
+  assert.equal((await get("master/active")).status,503);
+  corrupt=false;
+  assert.deepEqual(await (await get("master/active")).json(),meta);
+  assert.equal(await (await get("master/"+revision)).text(),raw);
+  for (const path of ["master/"+"b".repeat(40),"edition/current","sync?master=unknown"])
+    assert.equal((await get(path)).status,404);
+  assert.equal((await get(sync,[{key:"card:A",base:0,value:{level:1}}])).status,422);
+  const changes=[{key:"card:test-card",base:0,value:{level:4}},
+    {key:"idol:test-idol",base:0,value:{training:1,awakening:2}}];
+  assert.equal((await get(sync,changes)).status,200);
   assert.equal(Object.keys(await (await get(sync)).json()).length,2);
 });

@@ -9,9 +9,9 @@ if (import.meta.env.MODE !== "cloud" && (new URLSearchParams(location.search).ha
 } else {
   const sample = new URLSearchParams(location.search).has("sample");
   const catalog = await import("./catalog.ts");
-  if (!sample && import.meta.env.MODE !== "legacy") {
+  if (import.meta.env.MODE === "cloud" || (!sample && import.meta.env.MODE !== "legacy")) {
     try {
-      if (import.meta.env.MODE === "cloud") await (await import("./terminal.ts")).bootSample();
+      if (import.meta.env.MODE === "cloud" && sample) await (await import("./terminal.ts")).bootSample();
       else await (await import("./terminal.ts")).boot();
     } catch (error) {
       root.textContent = "データを開けません。保存内容は保持しています。"+

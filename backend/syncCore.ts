@@ -34,8 +34,8 @@ export function applyChanges(rows:Snapshot,changes:Change[]) {
   }
   return next;
 }
-export function createSync(masters:Master[],db:Firestore|undefined, mode:"local"|"cloud", accepts:(h:Headers)=>boolean) {
-  if (mode==="cloud" && !db) throw Error("Firestore required");
+export function createSync(masters:Master[],db:Firestore|undefined, mode:"local"|"cloud"|"personal", accepts:(h:Headers)=>boolean) {
+  if (mode!=="local" && !db) throw Error("Firestore required");
   const memory=new Map<string,Snapshot>();
   return async (request:Request) => {
     const headers=request.headers;
@@ -52,7 +52,7 @@ export function createSync(masters:Master[],db:Firestore|undefined, mode:"local"
         new Set(changes.map(c=>c.key)).size!==changes.length) return new Response(null,{status:422});
     let result:Snapshot|undefined;
     if (db) {
-      const items=db.collection(mode==="cloud" ? "sampleProfiles":"localProfiles").doc(m.revision).collection("items");
+      const items=db.collection(mode==="personal" ? "privateProfiles" : mode==="cloud" ? "sampleProfiles":"localProfiles").doc(m.revision).collection("items");
       result=await db.runTransaction(async tx=>{
         const current:Snapshot={};
         for (const doc of (await tx.get(items)).docs) current[doc.id]=doc.data() as Row;

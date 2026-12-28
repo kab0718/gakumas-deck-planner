@@ -9,8 +9,11 @@
 !data.mjs
 !mock.mjs
 !shared/
+shared/*
 !shared/backend/
+shared/backend/*
 !shared/backend/syncCore.ts
 !shared/src/
+shared/src/*
 !shared/src/sync.ts
-shared/backend/sync.ts
+!shared/src/master.ts
