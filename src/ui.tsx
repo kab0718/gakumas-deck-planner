@@ -1,5 +1,6 @@
-import { useState } from "react";
-import { cardFor, inRange, personal } from "./catalog.ts";
+import { useEffect, useState } from "react";
+import { cardFor, catalog, idolFor, personal, plans } from "./catalog.ts";
+import { parseLevelInput, shortCardId, stepLevel, typeTone } from "./inventory-helpers.ts";
 
 const paths = {
   deck: "M3 6h13v15H3z M7 3h13v14 M6 14l3 3 5-7",
@@ -17,17 +18,49 @@ export function Icon({ name }: { name: keyof typeof paths }) {
     strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name]}/></svg>;
 }
 
-export function Thumbnail({ id, name }: { id: string; name: string }) {
+export const hasLocalPersonalImages = () =>
+  import.meta.env.DEV &&
+  import.meta.env.MODE !== "cloud" &&
+  import.meta.env.MODE !== "rehearsal" &&
+  !!personal &&
+  Object.keys(personal.images).length > 0;
+
+function FallbackBadge({ id, name }: { id: string; name: string }) {
+  const shortId = shortCardId(id);
+  const card = catalog.get(id);
+  if (card) {
+    const planLabel = plans[card.plan] ?? card.plan;
+    return <span className={"cover card-badge tone-"+typeTone(card.type)}
+      title={name+"（"+card.rarity+" / "+card.type+" / "+planLabel+" / ID:"+shortId+"）"}>
+      <span className="badge-top"><b>{card.rarity}</b><span>{card.type}</span></span>
+      <span className="badge-plan">{planLabel}</span>
+      <span className="badge-id">#{shortId}</span>
+    </span>;
+  }
+  const idol = idolFor(id);
+  if (idol) {
+    const planLabel = plans[idol.plan] ?? idol.plan;
+    return <span className="cover card-badge tone-idol" title={name+"（"+planLabel+" / ID:"+shortId+"）"}>
+      <span className="badge-top"><b>{idol.rarity ?? "P"}</b><span>{planLabel}</span></span>
+      <span className="badge-id">#{shortId}</span>
+    </span>;
+  }
+  return <span className="cover unavailable" title={name}>#{shortId}</span>;
+}
+
+export function Thumbnail({ id, name, hideImage = false }: { id: string; name: string; hideImage?: boolean }) {
   const [failed, setFailed] = useState(false);
   const file = personal?.images[id];
-  if (import.meta.env.MODE === "cloud" || !file || failed) return <span className="cover unavailable" title={name}>画像なし</span>;
+  if (!import.meta.env.DEV || import.meta.env.MODE === "cloud" || import.meta.env.MODE === "rehearsal" || hideImage || !file || failed) {
+    return <FallbackBadge id={id} name={name}/>;
+  }
   return <img className="cover" src={"/__personal/"+file} alt={name} loading="lazy"
     decoding="async" onError={() => setFailed(true)}/>;
 }
 
 // Small, original record sleeves make the synthetic IDs easy to recognize across views.
-export function Cover({ id }: { id: string }) {
-  if (personal) return <Thumbnail id={id} name={cardFor(id).name}/>;
+export function Cover({ id, hideImage = false }: { id: string; hideImage?: boolean }) {
+  if (personal) return <Thumbnail id={id} name={cardFor(id).name} hideImage={hideImage}/>;
   const { type } = cardFor(id);
   const [ink, mid, paper] = type === "Vo" ? ["#95294d","#ec7291","#ffe5ce"]
     : type === "Da" ? ["#175093","#4da9e8","#d8f7f8"] : ["#6642a1","#a990ef","#fff0c9"];
@@ -53,26 +86,61 @@ export function Cover({ id }: { id: string }) {
   </svg>;
 }
 
-export function Level({ label, value, max, onChange }: {
+export function Level({ label, value, max, onChange, stepper = false, commitDelayMs = 0 }: {
   label: string; value?: number; max: number; onChange: (lv: number) => void;
+  stepper?: boolean; commitDelayMs?: number;
 }) {
   const [draft, setDraft] = useState<string>();
   const shown = draft ?? String(value ?? "");
-  const invalid = !/^\d+$/.test(shown) || !inRange(Number(shown), 1, max);
+  const parsed = parseLevelInput(shown, max);
+  const invalid = parsed === null;
+
+  useEffect(() => {
+    setDraft(prev => {
+      if (prev === undefined) return prev;
+      return parseLevelInput(prev, max) === value ? prev : undefined;
+    });
+  }, [value, max]);
+
+  useEffect(() => {
+    if (!commitDelayMs || draft === undefined || parsed === null || parsed === value) return;
+    const timer = setTimeout(() => {
+      onChange(parsed);
+    }, commitDelayMs);
+    return () => clearTimeout(timer);
+  }, [commitDelayMs, draft, parsed, value, onChange]);
+
+  const current = parsed ?? value ?? 1;
+  const nudge = (delta: number) => {
+    const next = stepLevel(current, delta, max);
+    setDraft(undefined);
+    if (next !== value) onChange(next);
+  };
+
   return <span className="level">
-    <label>Lv<input type="text" inputMode="numeric" aria-label={label} aria-invalid={invalid}
-      value={shown} onChange={e => setDraft(e.target.value)}
-      onBlur={() => {
-        if (!invalid && draft !== undefined) {
-          setDraft(undefined);
-          if (Number(draft) !== value) onChange(Number(draft));
-        }
-      }}
-      onKeyDown={e => {
-        if (e.key === "Escape") setDraft(undefined);
-        if (e.key === "Enter") e.currentTarget.blur();
-      }}/>
-    </label>
-    {invalid && <small role="alert">1〜{max}の整数{value && <button className="link" onClick={() => setDraft(undefined)}>戻す</button>}</small>}
+    <span className="level-control">
+      <span className="level-prefix" aria-hidden="true">Lv</span>
+      {stepper && <button type="button" className="stepper" aria-label={label+"を1下げる"}
+        disabled={current <= 1} onClick={() => nudge(-1)}>−</button>}
+      <input type="text" inputMode="numeric"
+        aria-label={label} aria-invalid={invalid} value={shown}
+        onFocus={e => e.currentTarget.select()}
+        onChange={e => setDraft(e.target.value)}
+        onBlur={() => {
+          if (parsed !== null && draft !== undefined) {
+            setDraft(undefined);
+            if (parsed !== value) onChange(parsed);
+          }
+        }}
+        onKeyDown={e => {
+          if (e.key === "Escape") setDraft(undefined);
+          if (e.key === "Enter") e.currentTarget.blur();
+          if (e.key === "ArrowUp") { e.preventDefault(); nudge(1); }
+          if (e.key === "ArrowDown") { e.preventDefault(); nudge(-1); }
+        }}/>
+      {stepper && <button type="button" className="stepper" aria-label={label+"を1上げる"}
+        disabled={current >= max} onClick={() => nudge(1)}>＋</button>}
+    </span>
+    {invalid && <small role="alert">1〜{max}の整数{value && <button type="button" className="link" onClick={() => setDraft(undefined)}>戻す</button>}</small>}
   </span>;
 }

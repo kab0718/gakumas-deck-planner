@@ -18,7 +18,7 @@ small, .context, .mode, .meta { font-size: 12px; color: var(--muted); font-weigh
 h1 small, h2 small { font-size: 14px; margin-left: 8px; }
 button, input, select { font: inherit; color: inherit; min-width: 0; }
 button, a, summary, select, input[type=checkbox] { cursor: pointer; }
-button, a, .brand, .bar, nav, .heading, .meta, .meta span, h1, .mode, .bulk, .filters, .identity, .card-inputs, .level label {
+button, a, .brand, .bar, nav, .heading, .meta, .meta span, h1, .mode, .bulk, .filters, .identity, .card-inputs, .level label, .level-control {
   display: flex; align-items: center; gap: 7px;
 }
 button, a { justify-content: center; text-decoration: none; white-space: nowrap; font-weight: 600; }
@@ -91,10 +91,12 @@ article:first-of-type :is(.rank, .rank small, .score) { color: var(--accent); }
 .score strong { font-size: 25px; letter-spacing: -.03em; line-height: 1.2; }
 .score small, .identity small, .lineup small { display: block; }
 .level { display: inline-block; }
-.level label { font-size: 13px; color: var(--muted); }
+.level label, .level-control { font-size: 13px; color: var(--muted); gap: 5px; }
+.level-prefix { font-size: 13px; color: var(--muted); }
 .level input { width: 51px; padding: 6px 3px; text-align: center; color: var(--ink); font-size: 16px; font-weight: 650; }
 .level small { display: block; }
-.level button { display: inline; padding: 0 3px; font-size: 12px; }
+.level small button { display: inline; padding: 0 3px; font-size: 12px; }
+.level .stepper { min-width: 28px; padding: 5px 7px; font-size: 14px; line-height: 1.1; color: var(--ink); }
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 20px; margin-top: 13px; }
 details { margin-right: auto; color: var(--muted); font-size: 12px; }
 summary { padding: 6px 0; }
@@ -302,3 +304,57 @@ footer a { color: var(--accent); }
 .sync .notice button { display: flex; max-width: 100%; white-space: normal; }
 .actions label { font-size: 12px; color: var(--muted); }
 .actions select { width: auto; margin-left: 6px; }
+
+/* Inventory search, non-image card identification, and quick Lv controls */
+.search input { padding-right: 36px; }
+.clear-search { position: absolute; right: 5px; top: 50%; transform: translateY(-50%); border: none; background: transparent; color: var(--muted); padding: 4px; border-radius: 50%; }
+.clear-search:hover { background: #edf2f4; color: var(--ink); }
+.undo-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 8px 12px; margin-bottom: 12px; border-radius: 8px; background: #e8f5f3; border: 1px solid #80bdb6; font-size: 13px; }
+.undo-bar span { margin-right: auto; }
+.undo-bar button { padding: 5px 10px; font-size: 12px; }
+.undo-bar .link { padding: 2px; color: var(--muted); }
+.identity-body { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.card-title-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.card-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.pill { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 5px; font-size: 11px; font-weight: 600; background: #eef3f5; color: #36505d; line-height: 1.45; }
+.pill.tone-vo { background: #fce8ee; color: #95294d; }
+.pill.tone-da { background: #e6f2fc; color: #175093; }
+.pill.tone-vi { background: #f0ebfa; color: #5b3794; }
+.pill.tone-assist { background: #e6f4f2; color: #1e5b56; }
+.pill.id-tag { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 500; background: #f3f6f7; color: var(--muted); }
+.confusable-tag { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 999px; font-size: 11px; font-weight: 700; line-height: 1.4; }
+.confusable-tag.same { background: #fff0e0; color: #9a4a00; border: 1px solid #e6b37e; }
+.confusable-tag.similar { background: #edf3f8; color: #2f5370; border: 1px solid #c5d6e6; }
+.card-traits { display: block; font-size: 11px; color: var(--muted); }
+.card-controls { display: flex; flex-direction: column; gap: 8px; }
+.personal .card-controls { margin-top: 10px; }
+.personal .card-controls .card-inputs { margin-top: 0; }
+.quick-levels { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.chip { padding: 3px 8px; font-size: 12px; border-radius: 999px; border: 1px solid #cbd9dd; background: #fff; color: var(--ink); font-weight: 600; }
+.chip:hover { border-color: var(--accent); background: #edf8f6; color: var(--accent); }
+.chip[aria-pressed=true] { background: var(--accent); border-color: var(--accent); color: #fff; }
+.limit-break-wrap { display: inline-flex; flex-direction: column; gap: 3px; }
+.adjust-note { color: var(--accent); font-size: 11px; }
+.empty-state { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 14px 0 4px; color: var(--muted); }
+
+/* Structured no-image card/idol badge */
+.card-badge { display: flex; flex-direction: column; justify-content: space-between; gap: 2px; padding: 6px 7px; border-radius: 8px; border: 1px solid var(--line); border-left: 4px solid var(--accent); background: #eef4f6; color: var(--ink); font-size: 11px; line-height: 1.2; text-align: left; }
+.card-badge.tone-vo { border-left-color: #c7476e; background: #fdf1f4; }
+.card-badge.tone-da { border-left-color: #2f7cc7; background: #eff6fd; }
+.card-badge.tone-vi { border-left-color: #7d5ac7; background: #f5f1fc; }
+.card-badge.tone-assist { border-left-color: #006e68; background: #ecf7f5; }
+.card-badge.tone-idol { border-left-color: #466575; background: #eff4f6; }
+.card-badge .badge-top { display: flex; align-items: baseline; justify-content: space-between; gap: 4px; font-size: 11px; }
+.card-badge .badge-top b { font-size: 12px; letter-spacing: .02em; }
+.card-badge .badge-plan { font-size: 10px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.card-badge .badge-id { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10px; color: var(--muted); }
+.personal .slot .card-badge, .personal .lineup .card-badge { padding: 4px 5px; }
+.personal .slot .card-badge .badge-top, .personal .lineup .card-badge .badge-top { font-size: 9px; }
+.personal .slot .card-badge .badge-top b, .personal .lineup .card-badge .badge-top b { font-size: 10px; }
+.personal .slot .card-badge .badge-plan, .personal .slot .card-badge .badge-id,
+.personal .lineup .card-badge .badge-plan, .personal .lineup .card-badge .badge-id { font-size: 9px; }
+@media (max-width: 680px) {
+  .card-controls { width: 100%; }
+  .level .stepper { min-width: 26px; padding: 5px; }
+  .chip { padding: 4px 8px; font-size: 11px; }
+}
