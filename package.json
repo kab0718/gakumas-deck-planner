@@ -9,6 +9,7 @@
     "check": "tsc --noEmit",
     "verify:fixtures": "node scripts/check-fixtures.mjs",
     "verify:research": "node scripts/check-research.mjs",
+    "verify:knowledge": "node scripts/verify-knowledge-manual.mjs",
     "audit:eval": "node scripts/audit-hif-eval.mjs",
     "build": "npm run check && vite build",
     "preview": "vite preview",
