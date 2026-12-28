@@ -101,7 +101,7 @@ function matchSingleToken(card: InventoryCard, token: string): number {
   if (nameNorm.includes(normTok) || (aliasNorm && aliasNorm.includes(normTok))) {
     return 2;
   }
-  if (shortNorm.includes(normTok)) {
+  if (shortNorm.includes(normTok) || (normTok.length >= 2 && idNorm.includes(normTok))) {
     return 3;
   }
 
@@ -274,7 +274,11 @@ export function summarizeCardTraits(card: Pick<InventoryCard, "changes" | "modif
       if (values[1] > 0 || values[4] > 0 || values[7] > 0) add("SP率");
       if (values[0] > 0 || values[3] > 0 || values[6] > 0) add("SP終了");
       if (values[2] > 0 || values[5] > 0 || values[8] > 0) add("レッスン+");
-    } else if (values.length >= 5) {
+    } else if (values.length === 6) {
+      // Older personal masters store gain and SP rate only for each attribute.
+      if (values[1] > 0 || values[3] > 0 || values[5] > 0) add("SP率");
+      if (values[0] > 0 || values[2] > 0 || values[4] > 0) add("SP終了");
+    } else if (values.length === 5) {
       if (values[1] > 0) add("SP補正");
       if (values[0] > 0) add("パラメータ");
       if (values[2] > 0) add("体力");

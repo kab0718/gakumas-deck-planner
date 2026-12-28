@@ -67,6 +67,8 @@ test("複数キーワードAND・属性検索・記号単体検索・関連度�
   assert.deepEqual(run({ query: "0042" }), ["demo_card-3-0042"]);
   assert.deepEqual(run({ query: "demo_card-3-0042" }), ["demo_card-3-0042"]);
 
+  assert.deepEqual(run({ query: "demo_card-3-004" }), ["demo_card-3-0042"]);
+
   // 記号単体検索のフォールバック
   assert.deepEqual(run({ query: "♪" }), ["demo_card-2-0020"]);
 
@@ -113,6 +115,10 @@ test("同名・類似名の候補を検出し、画像なしでも短縮IDと効
   assert.equal(typeTone("Vi"), "vi");
   assert.equal(typeTone("アシスト"), "assist");
 
+  assert.deepEqual(
+    summarizeCardTraits(card({ changes: [[1, "0", [0, 0, 10, 0, 0, 80]]] })),
+    ["SP率", "SP終了"],
+  );
   // 9軸（個人データ形式）および5軸（検証サンプル形式）の効果タグ要約
   assert.deepEqual(
     summarizeCardTraits(card({
