@@ -86,3 +86,13 @@ test("v0.6.1 同点時は主力適合数→未キャップ実数値で順位を�
   // Top 3 distinct pairs among Z1, Z2, Z3 (align=4 each) ordered by raw gain: Z1+Z2 (35), Z2+Z3 (32), Z1+Z3 (27)
   assert.deepEqual(sets, ["Z1+Z2", "Z2+Z3", "Z1+Z3"]);
 });
+
+test("同じ4.53点の加算誤差で属性適合度の優先順位が逆転しない", () => {
+  const options = [
+    { id: "A", align: 0, own: [102, 400, 0] },
+    { id: "B", align: 2, own: [107, 390, 0] },
+    { id: "H", helper: [0, 0, 0] },
+  ];
+  const result = bestTeams(options, 1, [0, 0, 0], [400, 800, 25], [6, 6, 7], 0, undefined, false);
+  assert.deepEqual(result.top.map(t => t.ids[0]), ["B", "A"]);
+});

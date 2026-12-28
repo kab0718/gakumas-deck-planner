@@ -1,7 +1,7 @@
 import { cardFor, catalog, eligible, forIdol, personal, idolFor, inRange, version, type Change } from "./catalog.ts";
 import { deckClaims, correction } from "./knowledge.ts";
 import { extraEffects, scoring, spMultiplier, validScenario } from "./scenario.ts";
-import { bestTeams, rawUtility } from "./partial.ts";
+import { bestTeams, rawUtility, scoreDifference } from "./partial.ts";
 import type { Input } from "./profile.ts";
 
 const typeLabels = ["Vo", "Da", "Vi"];
@@ -89,10 +89,11 @@ function* combinations(pool: string[], count: number, start = 0): Generator<stri
 }
 
 export function compareDecks(a: Deck, b: Deck, legacy = false) {
-  const points = b.total - a.total || b.basic - a.basic;
+  const points = legacy ? b.total - a.total || b.basic - a.basic
+    : scoreDifference(b.total, a.total) || scoreDifference(b.basic, a.basic);
   if (points) return points;
   if (!legacy) {
-    const tie = b.align - a.align || (Math.abs(b.raw - a.raw) > 1e-12 ? b.raw - a.raw : 0);
+    const tie = b.align - a.align || scoreDifference(b.raw, a.raw);
     if (tie) return tie;
   }
   const ids = (deck: Deck) => [...deck.own.map(c => c.id), deck.helper.id].join("\0");
@@ -201,6 +202,6 @@ export function search(input: Input): Result {
     }
   }
   if (!count) return fail("NO_HELPER");
-  for (const deck of decks) deck.gap = deck.total - decks[0].total;
+  for (const deck of decks) deck.gap = input.legacy ? deck.total - decks[0].total : scoreDifference(deck.total, decks[0].total);
   return { decks, count };
 }

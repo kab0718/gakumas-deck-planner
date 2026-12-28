@@ -54,3 +54,10 @@ test("H.I.F編成評価棚卸しスクリプトが実データで目標比較と
   assert.ok(md.includes("## 5. 同一手持ち・育成条件での「選抜安定」vs「本戦高評価」比較"));
   assert.ok(md.includes("## 6. 攻略上の推奨編成との差分切り分け・改修候補・未確認の仮定"));
 });
+
+test("監査結果に現在のSP回数と旧版を上書きしない出力先を記載する", { skip: !hasResearch }, () => {
+  const md = renderMarkdown(runAudit(root));
+  assert.match(md, /SP終了時上昇は4回分を合算/);
+  assert.match(md, /eval-audit-p0\.md/);
+  assert.doesNotMatch(md, /1回分しか計上されない|eval-audit-issue-1\.md/);
+});

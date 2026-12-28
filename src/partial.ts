@@ -18,6 +18,12 @@ function choose(n: number, k: number) {
   return Math.round(result);
 }
 
+// The smallest possible nonzero score step is at least 1/(2000*800*100).
+// Ignore floating-point addition noise before applying the tie-break rules.
+export function scoreDifference(a: number, b: number) {
+  return Math.abs(a - b) < 1e-12 ? 0 : a - b;
+}
+
 export function rawUtility(values: number[], caps: number[], weights: number[]) {
   const [maxGain, maxSp, maxStamina = 0] = caps;
   if (maxStamina) {
@@ -181,7 +187,8 @@ export function bestTeams(cards: Metrics[], needed: number, base: number[], caps
     const total = basic + bonus;
     for (const choice of state.best) finalists.push({ ...choice, total, basic });
   }
-  finalists.sort((a,b) => b.total-a.total || b.basic-a.basic || order(a,b));
+  finalists.sort((a,b) => (legacy ? b.total-a.total || b.basic-a.basic
+    : scoreDifference(b.total,a.total) || scoreDifference(b.basic,a.basic)) || order(a,b));
   const picked: typeof finalists = [];
   const seenSets = new Set<string>();
   for (const choice of finalists) {

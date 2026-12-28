@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { actions, defaults, idolStats, type Action, type Scenario } from "./scenario.ts";
+import { actions, defaults, idolStats, spMultiplier, type Action, type Scenario } from "./scenario.ts";
 import type { Idol } from "./catalog.ts";
 import type { Stages } from "./profile.ts";
 
@@ -31,7 +31,7 @@ export function ScenarioPanel({ value, change }: {
       <button aria-pressed={!!value} onClick={() => { if (!value) { change(defaults); setEditing(true); } }}>行動・体力を含む</button>
     </div>
     {value && <p>主力加算の目標 +{value.gainTarget} ・ 体力支援 +{value.staminaTarget} ・
-      想定SP {value.spLessons ?? 1}回 ・ イベント{value.events ? "あり" : "なし"}{Object.entries(value.counts).filter(([,n])=>n)
+      想定SP {spMultiplier(value)}回 ・ イベント{value.events ? "あり" : "なし"}{Object.entries(value.counts).filter(([,n])=>n)
         .map(([key,n])=>" ・ "+actions[key as Action]+n+"回").join("")}</p>}
     {editing && <form key={JSON.stringify(value)} onSubmit={e => {
       e.preventDefault();
@@ -46,7 +46,7 @@ export function ScenarioPanel({ value, change }: {
       <div className="counts">
         <label>主力加算の目標<input name="gain" required type="number" min={1} max={2000} defaultValue={scenario.gainTarget}/></label>
         <label>体力支援の目標<input name="stamina" required type="number" min={1} max={100} defaultValue={scenario.staminaTarget}/></label>
-        <label>想定SPレッスン回数<input name="spLessons" required type="number" min={1} max={10} defaultValue={scenario.spLessons ?? 4}/></label>
+        <label>想定SPレッスン回数<input name="spLessons" required type="number" min={1} max={10} defaultValue={spMultiplier(scenario)}/></label>
       </div>
       <b>選抜での想定回数</b>
       <div className="counts">{(Object.keys(actions) as Action[]).map(key =>

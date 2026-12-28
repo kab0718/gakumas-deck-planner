@@ -4,11 +4,11 @@
 
 本書は[実用化の優先順位](roadmap.md#実用化の優先順位)の1（Issue #1）として、H.I.F初版の個人用編成評価ロジックを棚卸しし、**実際に選ぶカード（自前5枚＋助っ人1枚）を左右する未評価効果・配点/上限の歪み・改修候補**を整理した記録である。
 
-> **公開データの扱い**: 個別の実カード名・数値表を含む比較レポートは[データの扱い](master-data-sources.md)に従いリポジトリ外（`../gakumas-research/eval-audit-issue-1.md`）に保存する。ローカル環境では以下で再生成できる。
+> **公開データの扱い**: 個別の実カード名・数値表を含む比較レポートは[データの扱い](master-data-sources.md)に従いリポジトリ外（`../gakumas-research/eval-audit-issue-1.md`）に保存する。以下は現行版の再計測用。旧版の記録を残すため、出力先を分ける。
 >
 > ```sh
 > npm run audit:eval                                                    # 集計サマリ
-> node scripts/audit-hif-eval.mjs --markdown > ../gakumas-research/eval-audit-issue-1.md
+> node scripts/audit-hif-eval.mjs --markdown > ../gakumas-research/eval-audit-p0.md
 > ```
 
 ---
