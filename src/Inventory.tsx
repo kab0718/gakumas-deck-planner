@@ -1,47 +1,104 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { cards, eligible, plans, personal, displayName, type Card } from "./catalog.ts";
+import {
+  applyLimitBreakChange,
+  detectConfusableCards,
+  filterAndSortCards,
+  maxLevelFor,
+  orderedRarities,
+  orderedTypes,
+  quickLevelsFor,
+  shortCardId,
+  summarizeCardTraits,
+  typeTone,
+  type InventorySort,
+} from "./inventory-helpers.ts";
 import type { Owned, Profile } from "./profile.ts";
-import { Cover, Icon, Level } from "./ui.tsx";
+import { Cover, Icon, Level, hasLocalPersonalImages } from "./ui.tsx";
 
 type Props = { profile: Profile; update: (next: Profile) => void; done: () => void };
-const normalize = (s: string) => s.normalize("NFKC").toLowerCase()
-  .replace(/[ァ-ヶ]/g, c => String.fromCharCode(c.charCodeAt(0) - 96)).replace(/[\s、]/g, "");
+type UndoState = { profile: Profile; label: string };
+
+const IMAGE_PREF_KEY = "gakumas.ui.showCardImages";
+
+function readImagePref(): boolean {
+  try {
+    return window.localStorage.getItem(IMAGE_PREF_KEY) !== "false";
+  } catch {
+    return true;
+  }
+}
 
 export function Inventory({ profile, update, done }: Props) {
   const { owned, lastSelection: s } = profile;
+  const localImagesAvailable = hasLocalPersonalImages();
+  const [showImages, setShowImages] = useState(readImagePref);
   const [query, setQuery] = useState("");
   const [rarity, setRarity] = useState("");
   const [type, setType] = useState("");
   const [plan, setPlan] = useState("");
-  const [status, setStatus] = useState("");
-  const [pending, setPending] = useState<string[]>([]);
-  const [undo, setUndo] = useState<Profile>();
-  const [capError, setCapError] = useState("");
-  const shown = cards.filter(c =>
-    [c.id, c.name, c.alias].some(t => normalize(t).includes(normalize(query))) &&
-    (!rarity || c.rarity === rarity) && (!type || c.type === type) && (!plan || c.plan === plan) &&
-    (!status || Boolean(owned[c.id]) === (status === "owned")));
+  const [status, setStatus] = useState<"" | "owned" | "other">("");
+  const [sort, setSort] = useState<InventorySort>("default");
+  const [undo, setUndo] = useState<UndoState>();
+  const [adjustedNotice, setAdjustedNotice] = useState<{ id: string; text: string }>();
+
+  const confusableMap = useMemo(() => detectConfusableCards(cards), []);
+  const traitMap = useMemo(() => new Map(cards.map(c => [c.id, summarizeCardTraits(c)])), []);
+  const rarities = useMemo(() => orderedRarities(cards), []);
+  const types = useMemo(() => orderedTypes(cards), []);
+
+  const shown = useMemo(
+    () => filterAndSortCards(cards, owned, { query, rarity, type, plan, status, sort }),
+    [owned, query, rarity, type, plan, status, sort],
+  );
   const registered = shown.filter(c => owned[c.id]);
   const unregistered = shown.filter(c => !owned[c.id]);
+  const hasActiveFilter = Boolean(query || rarity || type || plan || status || sort !== "default");
 
-  function change(next: Profile, canUndo = false) {
-    setUndo(canUndo ? profile : undefined);
-    setCapError("");
+  function toggleImages(next: boolean) {
+    setShowImages(next);
+    try { window.localStorage.setItem(IMAGE_PREF_KEY, String(next)); } catch { /* Ignore storage restrictions. */ }
+  }
+
+  function resetFilters() {
+    setQuery("");
+    setRarity("");
+    setType("");
+    setPlan("");
+    setStatus("");
+    setSort("default");
+  }
+
+  function change(next: Profile, undoLabel?: string) {
+    setUndo(undoLabel ? { profile, label: undoLabel } : undefined);
+    setAdjustedNotice(undefined);
     update({ ...next, lastSelection: { ...next.lastSelection, comparedTeam: undefined } });
   }
-  function register(card: Card, value: Owned) {
-    setPending(pending.filter(id => id !== card.id));
-    change({ ...profile, owned: { ...owned, [card.id]: { ...value, updatedAt: new Date().toISOString() } } });
+
+  function register(card: Card, value: Owned, opts?: { undoLabel?: string; notice?: string }) {
+    const next: Profile = {
+      ...profile,
+      owned: { ...owned, [card.id]: { ...value, updatedAt: new Date().toISOString() } },
+    };
+    change(next, opts?.undoLabel);
+    if (opts?.notice) setAdjustedNotice({ id: card.id, text: opts.notice });
   }
-  function remove(ids: string[]) {
-    setPending(pending.filter(id => !ids.includes(id)));
+
+  function remove(ids: string[], undoLabel: string) {
     if (!ids.some(id => owned[id])) return;
     const next = { ...owned };
     ids.forEach(id => delete next[id]);
-    change({ ...profile, owned: next, lastSelection: { ...s,
-      fixed: s.fixed.filter(id => !ids.includes(id)), excludeOwned: s.excludeOwned.filter(id => !ids.includes(id)),
-    } }, true);
+    change({
+      ...profile,
+      owned: next,
+      lastSelection: {
+        ...s,
+        fixed: s.fixed.filter(id => !ids.includes(id)),
+        excludeOwned: s.excludeOwned.filter(id => !ids.includes(id)),
+      },
+    }, undoLabel);
   }
+
   function setRole(id: string, role: string) {
     const fixed = s.fixed.filter(key => key !== id);
     const excludeOwned = s.excludeOwned.filter(key => key !== id);
@@ -51,65 +108,173 @@ export function Inventory({ profile, update, done }: Props) {
   }
 
   return <main className="inventory">
-    <div className="heading"><h1>手持ちサポカ <small>{Object.keys(owned).length} / {cards.length}枚</small></h1>
-      <button className="primary" onClick={done}><Icon name="back"/>{personal ? "編成を探す" : "編成に戻る"}</button></div>
-    {personal && <p className="inventory-help">所持カードにチェックを入れ、現在のLvを入力してください。Enterまたは欄外のタップで保存します。</p>}
+    <div className="heading">
+      <h1>手持ちサポカ <small>{Object.keys(owned).length} / {cards.length}枚</small></h1>
+      <button className="primary" onClick={done}><Icon name="back"/>{personal ? "編成を探す" : "編成に戻る"}</button>
+    </div>
+    <p className="inventory-help">
+      チェックを入れるとLv1で即時保存します。よく使うLvボタン・±・数値入力（全角可）で現在Lvを調整できます。
+    </p>
     <div className="sheet">
       <div className="filters">
-        <label className="search"><Icon name="search"/><input aria-label="カード検索" placeholder={personal ? "カード名・IDで検索" : "名称・別名・IDで検索"}
-          value={query} onChange={e => setQuery(e.target.value)}/></label>
+        <label className="search">
+          <Icon name="search"/>
+          <input
+            aria-label="カード検索"
+            placeholder={personal ? "カード名・ID・属性で検索（例: SSR Vo）" : "名称・別名・ID・属性で検索"}
+            value={query}
+            onChange={e => setQuery(e.target.value)}
+          />
+          {query && <button type="button" className="clear-search" aria-label="検索語をクリア" onClick={() => setQuery("")}>
+            <Icon name="close"/>
+          </button>}
+        </label>
         <select aria-label="レアリティ" value={rarity} onChange={e => setRarity(e.target.value)}>
-          <option value="">レアリティ</option>{[...new Set(cards.map(c => c.rarity))].map(r => <option key={r}>{r}</option>)}</select>
+          <option value="">レアリティ</option>
+          {rarities.map(r => <option key={r} value={r}>{r}</option>)}
+        </select>
         <select aria-label="タイプ" value={type} onChange={e => setType(e.target.value)}>
-          <option value="">タイプ</option>{[...new Set(cards.map(c => c.type))].map(t => <option key={t}>{t}</option>)}</select>
+          <option value="">タイプ</option>
+          {types.map(t => <option key={t} value={t}>{t}</option>)}
+        </select>
         <select aria-label="プラン制限" value={plan} onChange={e => setPlan(e.target.value)}>
-          <option value="">プラン制限</option>{Object.entries(plans).map(([k,v]) => <option key={k} value={k}>{v}</option>)}</select>
-        <select aria-label="所持状態" value={status} onChange={e => setStatus(e.target.value)}>
-          <option value="">所持状態</option><option value="owned">所持</option><option value="other">未所持</option></select>
+          <option value="">プラン制限</option>
+          {Object.entries(plans).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+        </select>
+        <select aria-label="所持状態" value={status} onChange={e => setStatus(e.target.value as "" | "owned" | "other")}>
+          <option value="">所持状態</option>
+          <option value="owned">所持</option>
+          <option value="other">未所持</option>
+        </select>
+        <select aria-label="並び順" value={sort} onChange={e => setSort(e.target.value as InventorySort)}>
+          <option value="default">標準順</option>
+          <option value="owned_first">所持を先頭</option>
+          <option value="name">名前順</option>
+        </select>
       </div>
-      <div className="bulk"><span>{shown.length}件表示</span>
-        <button className="link" disabled={!unregistered.length} onClick={() => {
+      <div className="bulk">
+        <span>{shown.length === cards.length ? `${shown.length}件表示` : `${shown.length} / ${cards.length}件表示`}</span>
+        {hasActiveFilter && <button type="button" className="link" onClick={resetFilters}>絞り込みをクリア</button>}
+        {localImagesAvailable && <label className="inline-check">
+          <input type="checkbox" checked={showImages} onChange={e => toggleImages(e.target.checked)}/>
+          画像を表示（ローカル限定）
+        </label>}
+        <button type="button" className="link" disabled={!unregistered.length} onClick={() => {
           const next = { ...owned };
-          for (const { id } of unregistered) next[id] = { level: 1, updatedAt: new Date().toISOString() };
-          setPending([]);
-          change({ ...profile, owned: next }, true);
+          const now = new Date().toISOString();
+          for (const { id } of unregistered) next[id] = { level: 1, updatedAt: now };
+          change({ ...profile, owned: next }, `未所持${unregistered.length}枚をLv1で登録しました`);
         }}>未所持{unregistered.length}枚をLv1で登録</button>
-        <button className="link" disabled={!registered.length} onClick={() => remove(registered.map(c => c.id))}>所持{registered.length}枚を解除</button>
-        {undo && <button onClick={() => change(undo)}>取り消す</button>}
+        <button type="button" className="link" disabled={!registered.length} onClick={() =>
+          remove(registered.map(c => c.id), `所持${registered.length}枚を解除しました`)
+        }>所持{registered.length}枚を解除</button>
       </div>
+      {undo && <div className="undo-bar" role="status">
+        <span>{undo.label}</span>
+        <button type="button" onClick={() => change(undo.profile)}>取り消す</button>
+        <button type="button" className="link" aria-label="通知を閉じる" onClick={() => setUndo(undefined)}>
+          <Icon name="close"/>
+        </button>
+      </div>}
       <div className="collection">
-      {shown.map(card => {
-        const { id, name, type, rarity, caps } = card;
-        const item = owned[id];
-        const checked = !!item || pending.includes(id);
-        const max = item?.limitBreak == null ? card.max : caps[item.limitBreak];
-        const fixed = s.fixed.includes(id);
-        return <div className={"inventory-row"+(checked ? " checked" : "")} key={id}>
-          <label className="identity"><input type="checkbox" checked={checked} aria-label={displayName(id)+" を所持"}
-            onChange={e => e.target.checked ? setPending([...pending,id]) : remove([id])}/>
-            <Cover id={id}/><span><b>{name}</b><small>{rarity} ・ {type} ・ {plans[card.plan]}</small></span>
-          </label>
-          {checked && <div className="card-inputs">
-            <Level label={displayName(id)+" の現在Lv"} value={item?.level} max={max} onChange={level => register(card, { ...item, level })}/>
-            <span><select disabled={!item} aria-label={displayName(id)+" の上限解放"} value={item?.limitBreak ?? ""}
-              onChange={e => {
-                const limitBreak = e.target.value === "" ? undefined : Number(e.target.value);
-                if (limitBreak !== undefined && item.level > caps[limitBreak]) return setCapError(id);
-                register(card, { level: item.level, limitBreak });
-              }}>
-              <option value="">上限未指定</option>{caps.map((lv,n) => <option value={n} key={n}>{n}凸・上限{lv}</option>)}
-            </select>{capError === id && <small role="alert">先にLvを下げてください</small>}</span>
-            <select disabled={!item} aria-label={displayName(id)+" の編成条件"} value={fixed ? "fixed" : s.excludeOwned.includes(id) ? "exclude" : ""}
-              onChange={e => setRole(id, e.target.value)}>
-              <option value="">自動</option><option value="fixed" disabled={(!fixed && s.fixed.length >= 5) || !eligible(card,s.idolId)}>固定</option>
-              <option value="exclude">除外</option>
-            </select>
-          </div>}
-        </div>;
-      })}
+        {shown.map(card => {
+          const { id, name, type: cardType, rarity: cardRarity, caps } = card;
+          const item = owned[id];
+          const checked = !!item;
+          const max = maxLevelFor(card, item?.limitBreak);
+          const fixed = s.fixed.includes(id);
+          const confusable = confusableMap.get(id);
+          const traits = traitMap.get(id) ?? [];
+          const shortId = shortCardId(id);
+          const presets = quickLevelsFor(card, item?.limitBreak);
+
+          return <div className={"inventory-row"+(checked ? " checked" : "")} key={id}>
+            <label className="identity">
+              <input
+                type="checkbox"
+                checked={checked}
+                aria-label={displayName(id)+" を所持"}
+                onChange={e => e.target.checked
+                  ? register(card, { level: 1 })
+                  : remove([id], `「${name}」の所持を解除しました`)}
+              />
+              <Cover id={id} hideImage={!showImages}/>
+              <span className="identity-body">
+                <span className="card-title-row">
+                  <b>{name}</b>
+                  {confusable && <span
+                    className={"confusable-tag "+confusable.kind}
+                    title={confusable.kind === "same"
+                      ? "同じ名称の候補があります。ID・属性を確認してください"
+                      : "類似名候補: "+confusable.peerIds.map(pid => "#"+shortCardId(pid)).join(", ")}>
+                    {confusable.kind === "same" ? "同名候補あり" : "類似名あり"}
+                  </span>}
+                </span>
+                <span className="card-meta">
+                  <span className="pill">{cardRarity}</span>
+                  <span className={"pill tone-"+typeTone(cardType)}>{cardType}</span>
+                  <span className="pill">{plans[card.plan]}</span>
+                  <span className="pill id-tag">ID:{shortId}</span>
+                  <span className="pill">最大Lv{card.max}</span>
+                </span>
+                {traits.length > 0 && <small className="card-traits">{traits.join(" ・ ")}</small>}
+              </span>
+            </label>
+            {item && <div className="card-controls">
+              <div className="card-inputs">
+                <Level
+                  label={displayName(id)+" の現在Lv"}
+                  value={item.level}
+                  max={max}
+                  stepper
+                  commitDelayMs={350}
+                  onChange={level => register(card, { ...item, level })}
+                />
+                <span className="limit-break-wrap">
+                  <select
+                    aria-label={displayName(id)+" の上限解放"}
+                    value={item.limitBreak ?? ""}
+                    onChange={e => {
+                      const limitBreak = e.target.value === "" ? undefined : Number(e.target.value);
+                      const { next, adjusted } = applyLimitBreakChange(item, card, limitBreak);
+                      register(card, next, adjusted ? {
+                        undoLabel: `「${name}」を上限に合わせてLv${next.level}に調整しました`,
+                        notice: `上限に合わせてLv${next.level}に調整`,
+                      } : undefined);
+                    }}>
+                    <option value="">上限未指定</option>
+                    {caps.map((lv, n) => <option value={n} key={n}>{n}凸・上限{lv}</option>)}
+                  </select>
+                  {adjustedNotice?.id === id && <small role="status" className="adjust-note">{adjustedNotice.text}</small>}
+                </span>
+                <select
+                  aria-label={displayName(id)+" の編成条件"}
+                  value={fixed ? "fixed" : s.excludeOwned.includes(id) ? "exclude" : ""}
+                  onChange={e => setRole(id, e.target.value)}>
+                  <option value="">自動</option>
+                  <option value="fixed" disabled={(!fixed && s.fixed.length >= 5) || !eligible(card, s.idolId)}>固定</option>
+                  <option value="exclude">除外</option>
+                </select>
+              </div>
+              <div className="quick-levels" role="group" aria-label={displayName(id)+" のよく使うLv"}>
+                {presets.map(lv => <button
+                  key={lv}
+                  type="button"
+                  className="chip"
+                  aria-pressed={item.level === lv}
+                  onClick={() => register(card, { ...item, level: lv })}>
+                  Lv{lv}
+                </button>)}
+              </div>
+            </div>}
+          </div>;
+        })}
       </div>
-      {!shown.length && <p>該当するサポカがありません。絞り込み条件を変更してください。</p>}
+      {!shown.length && <p className="empty-state">
+        該当するサポカがありません。
+        {hasActiveFilter && <button type="button" className="link" onClick={resetFilters}>条件をクリア</button>}
+      </p>}
     </div>
-    <p>LvはEnterか欄外のタップで反映します。固定 {s.fixed.length} / 5枚 ・ 固定枠を入れ替えるときは、先に1枚を「自動」に戻してください。</p>
+    <p>Lvの変更は自動で保存します（Enter・欄外タップでも即時反映）。固定 {s.fixed.length} / 5枚 ・ 固定枠を入れ替えるときは、先に1枚を「自動」に戻してください。</p>
   </main>;
 }
