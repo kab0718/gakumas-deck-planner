@@ -53,7 +53,8 @@ if (import.meta.env.MODE==="cloud" && (params.has("logout") || params.has("signe
       if (sample) await device.bootSample();
       else await device.boot();
     } catch (error) {
-      root.textContent = "データを開けません。保存内容は保持しています。"+
+      const interrupted=import.meta.env.MODE==="cloud" && localStorage.getItem("gakumas.hif.clearing");
+      root.textContent = (interrupted ? "データを開けません。" : "データを開けません。保存内容は保持しています。")+
         (error instanceof Error ? error.message : "");
       const retry=document.createElement("button");
       retry.textContent="再試行";

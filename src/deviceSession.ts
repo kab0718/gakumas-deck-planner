@@ -5,6 +5,7 @@ import { pruneEditions } from "./cache.ts";
 const lockName="gakumas.hif.personal";
 const generation="gakumas.hif.logoutGeneration";
 const clearing="gakumas.hif.clearing";
+let watching=false;
 
 // Exclusive maintenance never races another tab between cache insertion and profile commit.
 export async function enterDevice(clean:()=>Promise<void>,sample=false) {
@@ -23,7 +24,10 @@ export async function enterDevice(clean:()=>Promise<void>,sample=false) {
       await new Promise<void>(release=>window.addEventListener("pagehide",()=>release(),{once:true}));
     }).catch(reject);
   });
-  window.addEventListener("pageshow",event=>{ if (event.persisted) location.reload(); });
+  if (!watching) {
+    watching=true;
+    window.addEventListener("pageshow",event=>{ if (event.persisted) location.reload(); });
+  }
 }
 
 export async function eraseDevice(clear:()=>Promise<void>) {

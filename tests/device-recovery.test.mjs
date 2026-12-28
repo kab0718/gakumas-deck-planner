@@ -4,6 +4,10 @@ import {cards,idols,installPersonal} from "../src/catalog.ts";
 import {sample} from "../src/profile.ts";
 import {previewBackup} from "../src/terminal.ts";
 import {verify} from "../src/master.ts";
+import {checkPrevious,personalDocuments} from "../scripts/cloud-personal.mjs";
+import {research} from "../scripts/master.mjs";
+import {existsSync} from "node:fs";
+import {resolve} from "node:path";
 import {createHash} from "node:crypto";
 
 const version="a".repeat(40), fromVersion="b".repeat(40);
@@ -52,6 +56,41 @@ test("invalid migration map fails before installing a device bundle",async()=>{
   await verify({meta:manifest,raw});
   for (const aliases of [{A:"B"},{old:"unknown"},{old:"A",other:"A"}])
     await assert.rejects(verify({meta:{...manifest,aliases},raw}),/対応表/);
+});
+
+test("checkPrevious validates previous version, old ID existence and matching kind",async()=>{
+  const format="hif-device-1";
+  const make=(ver,cardList,idolList)=>{
+    const raw=JSON.stringify({format,data:{version:ver,date:"test",images:{},
+      cards:cardList.map(c=>({...c,modifiers:[]})),
+      idols:idolList.map(i=>({...i,stats:{},training:[],awakening:[]}))}});
+    const m={version:ver,format,sha256:createHash("sha256").update(raw).digest("hex"),
+      counts:{cards:cardList.length,idols:idolList.length}};
+    return {meta:m,raw};
+  };
+  const prevCards=cards.map(c=>c.id==="A" ? {...c,id:"old"} : c.id==="H1" ? {...c,id:"helper"} : c);
+  const prevIdols=idols.map(i=>i.id===input.lastSelection.idolId ? {...i,id:"oldIdol"} : i);
+  const prev=make(fromVersion,prevCards,prevIdols);
+  const next=make(version,cards,idols);
+  const nextMeta={...next.meta,fromVersion,aliases:meta.aliases};
+  await checkPrevious(prev,next.raw,nextMeta);
+  await assert.rejects(checkPrevious({...prev,meta:{...prev.meta,version:"c".repeat(40)}},next.raw,nextMeta),/移行元/);
+  await assert.rejects(checkPrevious(prev,next.raw,{...nextMeta,aliases:{missing:"A"}}),/旧ID/);
+  await assert.rejects(checkPrevious(prev,next.raw,{...nextMeta,aliases:{oldIdol:"A"}}),/種類/);
+});
+
+const hasResearch=existsSync(resolve(import.meta.dirname,"../../gakumas-research/support.json"));
+test("personalDocuments validates migration metadata when generating private master",{skip:!hasResearch},async()=>{
+  const files=research();
+  const base=await personalDocuments(files);
+  const prev="b".repeat(40);
+  const valid=await personalDocuments(files,{fromVersion:prev,toVersion:base.meta.version,aliases:{}});
+  assert.equal(valid.meta.fromVersion,prev);
+  await assert.rejects(personalDocuments(files,{fromVersion:prev,toVersion:"c".repeat(40),aliases:{}}));
+  await assert.rejects(personalDocuments(files,{fromVersion:base.meta.version,toVersion:base.meta.version,aliases:{}}));
+  const firstCard=JSON.parse(base.documents.get(base.meta.version).raw).data.cards[0].id;
+  await assert.rejects(personalDocuments(files,{fromVersion:prev,toVersion:base.meta.version,
+    aliases:{legacy1:firstCard,legacy2:firstCard}}),/重複/);
 });
 
 import {belongsToCache} from "../src/cache.ts";
