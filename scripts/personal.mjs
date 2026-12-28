@@ -1,6 +1,11 @@
 // Read only on the local development server. Never import the snapshot into Vite's client graph.
+import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
+
+export const personalSchema = "hif-0.6.3";
+export const deriveVersion = (revision, schema = personalSchema) =>
+  createHash("sha1").update(`${revision}:${schema}`).digest("hex");
 
 const types = ["Vocal", "Dance", "Visual"];
 const labels = ["Vo", "Da", "Vi"];
@@ -199,5 +204,5 @@ export function convertResearch(load,imageDir) {
     const match = /^([si]_card-[a-z0-9-]+)\.(webp|jpg|png)$/.exec(entry.name);
     if (entry.isFile() && match && ids.has(match[1])) images[match[1]] = entry.name;
   }
-  return { version: revision, date: meta.date, cards, idols, images };
+  return { version: deriveVersion(revision), date: meta.date, cards, idols, images };
 }

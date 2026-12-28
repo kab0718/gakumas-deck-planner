@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 import { prepare, publish, research } from "../scripts/master.mjs";
 import { masterHandler, masterStore } from "../backend/master.ts";
 import { connect } from "../backend/emulator.ts";
-import { readPersonal } from "../scripts/personal.mjs";
+import { deriveVersion, readPersonal } from "../scripts/personal.mjs";
 import { verify } from "../src/master.ts";
 import { migrateProfile } from "../src/terminal.ts";
 import { installPersonal } from "../src/catalog.ts";
@@ -27,7 +27,11 @@ test("調査版・重複・参照切れを登録前に拒否",{skip},()=>{
   }
 });
 test("版別APIは同一オリジンの試験用リクエストだけを許可し、旧変換と採点結果が一致",{skip},async()=>{
-  const {meta,raw}=prepare(research());
+  const files=research();
+  const {meta,raw}=prepare(files);
+  assert.equal(meta.version,deriveVersion(files.support.meta.revision));
+  assert.notEqual(meta.version,files.support.meta.revision);
+  assert.equal(meta.sources.find(s=>s.file==="support.json")?.revision,files.support.meta.revision);
   const handle=masterHandler({active:async()=>meta,body:async v=>v===meta.version?raw:undefined});
   const call=(key,headers={"X-Gakumas":"local"})=>handle(new Request("http://localhost/api/master/"+key,{headers}));
   assert.equal((await call("active",{})).status,403);

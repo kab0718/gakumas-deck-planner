@@ -12,8 +12,8 @@ export function research() {
 const digest=text=>createHash("sha256").update(text).digest("hex");
 export function prepare(files,aliases={}) {
   const {support,idol,effects,hif}=files;
-  const version=support.meta.revision;
-  if (!/^[a-f0-9]{40}$/.test(version)) throw Error("調査版が不正です");
+  const sourceRevision=support.meta.revision;
+  if (!/^[a-f0-9]{40}$/.test(sourceRevision)) throw Error("調査版が不正です");
   const tables=new Map();
   function add(table,id,row) {
     if (!tables.has(table)) tables.set(table,new Map());
@@ -48,6 +48,8 @@ export function prepare(files,aliases={}) {
   for (const lesson of hif.lessons) add("lessons",lesson.id,{source:JSON.stringify(lesson)});
   add("settings","excluded",{characters:hif.excluded});
   const data=convertResearch(key=>structuredClone(files[key]));
+  const version=data.version;
+  if (!/^[a-f0-9]{40}$/.test(version)) throw Error("派生マスター版が不正です");
   for (const table of ["cards","idols"]) {
     data[table].sort((a,b)=>a.id<b.id?-1:1);
     for (const item of data[table]) tables.get(table).get(item.id).device=JSON.stringify(item);
