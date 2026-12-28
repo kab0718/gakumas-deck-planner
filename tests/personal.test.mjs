@@ -63,10 +63,12 @@ test("個人用マスターと独立した調査結果の照合", {skip: !exists
       const out = search(input);
       assert.equal(out.count,3);
       const latest = search({...input,legacy:false});
-      const [gainWeight,spWeight,growthWeight] = r.goal==="qualifier_stable" ? [6,6,3] : [9,5,6];
+      const [w0, w1, w2, w3] = r.goal === "qualifier_stable" ? [5, 6, 3, 4] : [7, 4, 6, 5];
+      const fourthCap = r.goal === "qualifier_stable" ? 120 : 160;
       for (const deck of latest.decks) {
-        const expectedBasic = gainWeight*Math.min(68,deck.after[0])/68 +
-          spWeight*Math.min(800,deck.after[1])/800 + growthWeight*Math.min(300,deck.after[2])/300;
+        const expectedBasic = w0*Math.min(68,deck.after[0])/68 +
+          w1*Math.min(800,deck.after[1])/800 + w2*Math.min(300,deck.after[2])/300 +
+          w3*Math.min(fourthCap,deck.after[3])/fourthCap;
         assert.ok(Math.abs(deck.basic - expectedBasic) < 1e-9);
       }
       assert.ok(latest.decks[0].basic >= latest.decks[1].basic && latest.decks[1].basic >= latest.decks[2].basic);
@@ -184,4 +186,61 @@ test("v0.6.1 想定SP回数でSP終了時上昇がスケールし、全体探索
     scenario: { ...defaults, spLessons: 4 },
   }).decks[0];
   assert.ok(stamDeck.after[2] >= 20, "SP終了時体力回復が想定SP回数ぶん体力支援に反映される");
+
+  // Issue #15: Assist symmetry, H.I.F actions, plan/focus synergy, goal split (no P-point double counting in final_high)
+  const { extraEffects } = await import("../src/scenario.ts");
+  const assistCard = cardFor("s_card-3-0100");
+  const symScenario = { ...defaults, counts: { ...defaults.counts, shop: 2, activity: 2, present: 2 } };
+  const symGains = [0, 1, 2].map(attr =>
+    extraEffects(assistCard.modifiers, assistCard.max, attr, symScenario, { goal: "qualifier_stable" })
+      .reduce((sum, r) => sum + r[2][0], 0));
+  assert.deepEqual(symGains, [76, 76, 76], "アシストカードのVo/Da/Vi行動加算が対称に評価される");
+
+  // Plan/focus synergy: ExamReview card scores on ExamReview idol and 0 on ExamCardPlayAggressive idol
+  const reviewIdol = idols.find(i => i.plan === "logic" && i.focusKey === "ExamReview");
+  const aggressiveIdol = idols.find(i => i.plan === "logic" && i.focusKey === "ExamCardPlayAggressive" && i.main === reviewIdol.main);
+  const reviewCard = cards.find(c => c.modifiers.some(m => m[2] === "card_get_review" && m[4][reviewIdol.main] > 0));
+  assert.ok(reviewCard && reviewIdol && aggressiveIdol);
+  const cardGetScen = { ...defaults, counts: { ...defaults.counts, cardGet: 12 } };
+  const reviewFx = extraEffects(reviewCard.modifiers, reviewCard.max, reviewIdol.main, cardGetScen, {
+    goal: "final_high", second: reviewIdol.second, plan: reviewIdol.plan, focusKey: reviewIdol.focusKey,
+  }).filter(r => r[1].startsWith("好印象獲得"));
+  const mismatchFx = extraEffects(reviewCard.modifiers, reviewCard.max, aggressiveIdol.main, cardGetScen, {
+    goal: "final_high", second: aggressiveIdol.second, plan: aggressiveIdol.plan, focusKey: aggressiveIdol.focusKey,
+  }).filter(r => r[1].startsWith("好印象獲得"));
+  assert.ok(reviewFx.length > 0 && reviewFx[0][2][0] > 0, "方針一致時にプラン相性カード獲得が加点される");
+  assert.equal(mismatchFx.length, 0, "方針不一致時は該当プラン相性トリガーが加点されない");
+
+  // Selection-only P-point/discount is evaluated in qualifier_stable and NOT double-counted in final_high
+  const pptAssist = cardFor("s_card-2-0014");
+  const pptQual = search({
+    ...baseInput,
+    goal: "qualifier_stable",
+    owned: Object.fromEntries([pptAssist, ...filler.slice(0, 4)].map(c => [c.id, c.max])),
+    fixed: [pptAssist.id, ...filler.slice(0, 4).map(c => c.id)],
+  }).decks[0];
+  const pptFinal = search({
+    ...baseInput,
+    goal: "final_high",
+    owned: Object.fromEntries([pptAssist, ...filler.slice(0, 4)].map(c => [c.id, c.max])),
+    fixed: [pptAssist.id, ...filler.slice(0, 4).map(c => c.id)],
+  }).decks[0];
+  assert.equal(pptQual.axes[3], "選抜リソース");
+  assert.ok(pptQual.own.find(c => c.id === pptAssist.id).effects.some(r => r[2][3] > 0));
+  assert.equal(pptFinal.axes[3], "第2属性");
+  assert.ok(!pptFinal.axes.includes("選抜リソース"));
+
+  // Goal switch changes Top-1 lineup in full scenario search
+  const hifScen = {
+    ...defaults, events: true,
+    counts: {
+      ...defaults.counts,
+      audition: 3, item: 4, drink: 4, delete: 2, change: 1, customize: 2, shop: 2, buy: 2,
+      activity: 3, present: 3, school: 2, normalLesson: 2, spDeck20: 2, cardGet: 12, cardUpgrade: 4,
+    },
+  };
+  const fullQual = search({ ...toInput(initialProfile()), idolId: idol.id, training: 6, awakening: 2, goal: "qualifier_stable", owned: allOwned, fixed: [], helperPool: allOwned, scenario: hifScen });
+  const fullFin = search({ ...toInput(initialProfile()), idolId: idol.id, training: 6, awakening: 2, goal: "final_high", owned: allOwned, fixed: [], helperPool: allOwned, scenario: hifScen });
+  const setOf = d => [...d.own.map(c => c.id), d.helper.id].sort().join("/");
+  assert.notEqual(setOf(fullQual.decks[0]), setOf(fullFin.decks[0]), "目標切替（選抜安定 vs 本戦高評価）で1位編成が変わる");
 });

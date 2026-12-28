@@ -40,7 +40,7 @@ const template = {
   ...fixture.idol, training: fixture.idol.training as Change[],
   awakening: fixture.idol.awakening as Change[],
 };
-export type Idol = typeof template & { person: string; title: string; focus: string; main?: number; rarity?: string;
+export type Idol = typeof template & { person: string; title: string; focus: string; main?: number; second?: number; focusKey?: string; rarity?: string;
   stats?: { initial: number[]; growth: number[]; stamina: number; training: number[][]; awakening: number[][] } };
 export let idols: Idol[] = [
   { ...template, person: "星野 あおい", title: "はじまりの空", focus: "集中" },

@@ -44,7 +44,7 @@ function Breakdown({ deck, selection }: { deck: Deck; selection: Selection }) {
       n+"段階 "+v.map((amount,i) => amount && axes[i]+" +"+value(amount,axes[i])).filter(Boolean).join("・")).join(" / ") || "未解放"}</p>
     {deck.own.map(c => <div key={c.id}>{displayName(c.id)}　{effectText(c.effects,axes)}</div>)}
     <div>助っ人 {displayName(deck.helper.id)}　{effectText(deck.helper.effects,axes)}</div>
-    <div>助っ人の解放段階　{effectText(forIdol(cardFor(deck.helper.id).changes, selection.idolId),axes)}</div>
+    <div>助っ人の解放段階　{effectText(forIdol(cardFor(deck.helper.id).changes, selection.idolId), personal ? ["SP終了時", "SP補正", "レッスンボーナス"] : axes)}</div>
     {deck.unevaluated.length > 0 && <p>未評価　{deck.unevaluated.join("、")}</p>}
     <small>データ版 {deck.masterVersion.slice(0,12)} ・ 採点 {deck.logicVersion} ・ 攻略情報 {deck.knowledgeVersion}</small>
   </details>;
@@ -133,7 +133,7 @@ export function Results({ profile, knowledge, select, edit }: Props) {
       {result && <small>{result.count.toLocaleString("ja-JP")}通りを比較</small>}</div>
     <p className="context">{idol.person}「{idol.title}」・ 特訓{input.training ?? "未設定"} ・
       {input.awakening === null ? " 凸未設定" : " "+input.awakening+"凸"} ・ {goals[s.goal]}</p>
-    {personal && <p className="partial-note"><b>部分評価 ・ {idol.focus.split("主力 ")[1]}</b>　{s.scenario ? "主力加算（SP終了時・レッスンボーナス換算含む）・SP補正・体力支援（SP回復含む）を指定条件で試算。プラン相性とH.I.F固有効果は未評価です。" : "SP補正・SP終了時上昇・レッスンボーナスのみ。体力・行動・プラン相性・H.I.F固有効果は未評価です。"}</p>}
+    {personal && <p className="partial-note"><b>部分評価 ・ {idol.focus.split("主力 ")[1]}</b>　{s.scenario ? (s.goal === "qualifier_stable" ? "主力加算・SP補正・体力支援・選抜リソース（Pポイント/割引）をH.I.F頻出行動とプラン相性込みで試算。固有Pアイテム/カードは攻略ルール、イベント強化倍率は実機確認待ちです。" : "主力加算・SP補正・体力支援・第2属性をH.I.F頻出行動とプラン相性込みで試算（選抜限定Pポイント/割引は非計上）。固有Pアイテム/カードは攻略ルール、イベント強化倍率は実機確認待ちです。") : (s.goal === "qualifier_stable" ? "SP終了時・SP補正・レッスンボーナス・選抜リソース（Pポイント/割引）を評価。体力・行動・プラン相性は「行動・体力を含む」で試算できます。" : "SP終了時・SP補正・レッスンボーナス・第2属性を評価（選抜限定Pポイント/割引は非計上）。行動・プラン相性は「行動・体力を含む」で試算できます。")}</p>}
     {!current && <p role="status">再計算中… <button onClick={() => {
       worker.current?.terminate();
       worker.current = null;

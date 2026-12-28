@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { actions, defaults, idolStats, spMultiplier, type Action, type Scenario } from "./scenario.ts";
+import { actionMax, actions, defaults, idolStats, spMultiplier, type Action, type Scenario } from "./scenario.ts";
 import type { Idol } from "./catalog.ts";
 import type { Stages } from "./profile.ts";
 
@@ -36,13 +36,13 @@ export function ScenarioPanel({ value, change }: {
     {editing && <form key={JSON.stringify(value)} onSubmit={e => {
       e.preventDefault();
       const data = new FormData(e.currentTarget);
-      const counts = { ...scenario.counts };
+      const counts = { ...defaults.counts, ...scenario.counts };
       for (const key of Object.keys(actions) as Action[]) counts[key] = Number(data.get(key));
       change({ gainTarget: Number(data.get("gain")), staminaTarget: Number(data.get("stamina")),
         spLessons: Number(data.get("spLessons")), events: data.has("events"), counts });
       setEditing(false);
     }}>
-      <p>主力のSP終了時上昇・SP回復・レッスンボーナス（1SP基礎150仮定）に想定SP回数を掛け、開始時の加算と指定した行動の効果を足します。体力支援は最大体力増加と回復量の合計です。目標値と回数は試算用の仮定です。</p>
+      <p>SP終了時上昇・SP回復・レッスンボーナス（1SP基礎150仮定）に想定SP回数を掛け、おでかけ・活動支給・授業・デッキ20枚SP・通常レッスン・プラン相性（方針一致のカード獲得/強化/削除）などの効果を足します。選抜安定ではPポイント・割引を選抜リソースとして加点し、本戦高評価では選抜リソースを除き第2属性を加点します。</p>
       <div className="counts">
         <label>主力加算の目標<input name="gain" required type="number" min={1} max={2000} defaultValue={scenario.gainTarget}/></label>
         <label>体力支援の目標<input name="stamina" required type="number" min={1} max={100} defaultValue={scenario.staminaTarget}/></label>
@@ -50,11 +50,11 @@ export function ScenarioPanel({ value, change }: {
       </div>
       <b>選抜での想定回数</b>
       <div className="counts">{(Object.keys(actions) as Action[]).map(key =>
-        <label key={key}>{actions[key]}<input type="number" required name={key} defaultValue={scenario.counts[key]}
-          min={0} max={key === "audition" ? 3 : 10}/></label>)}</div>
+        <label key={key}>{actions[key]}<input type="number" required name={key} defaultValue={scenario.counts[key] ?? 0}
+          min={0} max={actionMax(key)}/></label>)}</div>
       <label className="event-option"><input type="checkbox" name="events" defaultChecked={scenario.events}/>
-        解放済みの選択肢なしイベントを各1回と仮定</label>
-      <small>効果の回数上限を適用（調査表で回数0の対応済み行動は回数無制限と仮定・実機未照合）。未対応の条件や本戦での再発動は加算しません。</small>
+        解放済みの選択肢なしイベントを各1回と仮定（イベント強化倍率は実機確認待ちのため未適用）</label>
+      <small>効果の回数上限を適用（回数0の対応済み行動は回数無制限、カード種別・方針一致の発動比率と第2属性SP回数は試算用の仮定・実機未照合）。固有Pアイテム/カードは承認済み攻略ルールで反映します。</small>
       <button className="primary">この条件で試算</button>
     </form>}
   </section>;

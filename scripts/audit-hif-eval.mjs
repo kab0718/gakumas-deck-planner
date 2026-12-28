@@ -23,18 +23,61 @@ const MAPPED_ACTIONS = {
   "p_trigger-get_produce_drink": "drink",
   "p_trigger-change_produce_card": "change",
   "p_trigger-delete_produce_card-0000_0000-p_card_search-deck_all": "delete",
+  "p_trigger-delete_produce_card-0000_0000-p_card_search-mental_skill-deck_all": "delete_mental",
+  "p_trigger-delete_produce_card-0000_0000-p_card_search-active_skill-deck_all": "delete_active",
   "p_trigger-customize_produce_card": "customize",
+  "p_trigger-start_customize": "customize",
   "p_trigger-start_shop": "shop",
   "p_trigger-buy_shop_item_produce_card": "buy",
+  "p_trigger-end_step_event_activity": "activity",
+  "p_trigger-start_present": "present",
+  "p_trigger-end_step_event_school": "school",
   "p_trigger-end_lesson-lesson_sp": "sp_end",
   "p_trigger-end_lesson-lesson_vocal_sp": "sp_vo",
   "p_trigger-end_lesson-lesson_dance_sp": "sp_da",
   "p_trigger-end_lesson-lesson_visual_sp": "sp_vi",
+  "p_trigger-end_lesson-lesson_sp-produce_card_count-0020_0000": "sp_deck20",
+  "p_trigger-end_lesson-lesson_vocal": "lesson_vo",
+  "p_trigger-end_lesson-lesson_dance": "lesson_da",
+  "p_trigger-end_lesson-lesson_visual": "lesson_vi",
+  "p_trigger-end_lesson-lesson_vocal_normal": "lesson_vo_normal",
+  "p_trigger-end_lesson-lesson_dance_normal": "lesson_da_normal",
+  "p_trigger-end_lesson-lesson_visual_normal": "lesson_vi_normal",
+  "p_trigger-get_produce_card-0000_0000-p_card_search-deck_all": "card_get",
+  "p_trigger-get_produce_card-p_card_search-ssr-deck_all-1": "card_get_ssr",
+  "p_trigger-get_produce_card-0000_0000-p_card_search-mental_skill-deck_all": "card_get_mental",
+  "p_trigger-get_produce_card-0000_0000-p_card_search-active_skill-deck_all": "card_get_active",
+  "p_trigger-get_produce_card-0000_0000-p_card_search-deck_all-effect_group-visible-exam_review-000": "card_get_review",
+  "p_trigger-get_produce_card-0000_0000-p_card_search-deck_all-effect_group-visible-exam_card_play_aggressive-000": "card_get_aggressive",
+  "p_trigger-get_produce_card-0000_0000-p_card_search-deck_all-effect_group-visible-exam_block-000": "card_get_block",
+  "p_trigger-get_produce_card-0000_0000-p_card_search-deck_all-effect_group-visible-exam_parameter_buff-000": "card_get_param_buff",
+  "p_trigger-get_produce_card-0000_0000-p_card_search-deck_all-effect_group-visible-exam_lesson_buff-000": "card_get_lesson_buff",
+  "p_trigger-get_produce_card-0000_0000-p_card_search-deck_all-effect_group-visible-exam_preservation-000": "card_get_preservation",
+  "p_trigger-get_produce_card-produce_card_search_count-p_card_search-deck_all-effect_group-visible-exam_review-000-0008_0000": "card_get_review_8",
+  "p_trigger-get_produce_card-produce_card_search_count-p_card_search-deck_all-effect_group-visible-exam_card_play_aggressive-000-0008_0000": "card_get_aggressive_8",
+  "p_trigger-get_produce_card-produce_card_search_count-p_card_search-deck_all-effect_group-visible-exam_parameter_buff-000-0008_0000": "card_get_param_buff_8",
+  "p_trigger-get_produce_card-produce_card_search_count-p_card_search-deck_all-effect_group-visible-exam_lesson_buff-000-0008_0000": "card_get_lesson_buff_8",
+  "p_trigger-get_produce_card-produce_card_search_count-p_card_search-deck_all-effect_group-visible-exam_preservation-000-0008_0000": "card_get_preservation_8",
+  "p_trigger-get_produce_card-produce_card_search_count-p_card_search-deck_all-effect_group-visible-exam_full_power-000-0008_0000": "card_get_full_power_8",
+  "p_trigger-upgrade_produce_card-0000_0000-p_card_search-deck_all": "card_upgrade",
+  "p_trigger-upgrade_produce_card-0000_0000-p_card_search-mental_skill-deck_all": "card_upgrade_mental",
+  "p_trigger-upgrade_produce_card-0000_0000-p_card_search-active_skill-deck_all": "card_upgrade_active",
 };
 
 const ACTION_LABELS = {
   start: "開始時", event: "イベント", sp_end: "SP終了",
   sp_vo: "Vo SP終了", sp_da: "Da SP終了", sp_vi: "Vi SP終了",
+  sp_deck20: "デッキ20枚SP",
+  lesson_vo: "Voレッスン", lesson_da: "Daレッスン", lesson_vi: "Viレッスン",
+  lesson_vo_normal: "Vo通常レッスン", lesson_da_normal: "Da通常レッスン", lesson_vi_normal: "Vi通常レッスン",
+  card_get: "カード獲得", card_get_ssr: "SSR獲得", card_get_mental: "Mカード獲得", card_get_active: "Aカード獲得",
+  card_get_review: "好印象獲得", card_get_aggressive: "やる気獲得", card_get_block: "元気獲得",
+  card_get_param_buff: "好調獲得", card_get_lesson_buff: "集中獲得", card_get_preservation: "温存獲得",
+  card_get_review_8: "好印象8枚獲得", card_get_aggressive_8: "やる気8枚獲得",
+  card_get_param_buff_8: "好調8枚獲得", card_get_lesson_buff_8: "集中8枚獲得",
+  card_get_preservation_8: "温存8枚獲得", card_get_full_power_8: "全力8枚獲得",
+  card_upgrade: "カード強化", card_upgrade_mental: "Mカード強化", card_upgrade_active: "Aカード強化",
+  delete_mental: "Mカード削除", delete_active: "Aカード削除",
   ...actions,
 };
 
@@ -59,7 +102,10 @@ export const FEATURED_CARD_IDS = [
 export const HIF_AUDIT_SCENARIO = {
   ...defaults,
   events: true,
-  counts: { audition: 3, item: 4, drink: 4, delete: 2, change: 1, customize: 2, shop: 2, buy: 2 },
+  counts: {
+    audition: 3, item: 4, drink: 4, delete: 2, change: 1, customize: 2, shop: 2, buy: 2,
+    activity: 3, present: 3, school: 2, normalLesson: 2, spDeck20: 2, cardGet: 12, cardUpgrade: 4,
+  },
 };
 
 export function classifyUnevaluatedSlot(skill, parts) {
@@ -197,6 +243,13 @@ function isEvaluatedNormalPart(part) {
         ...TYPES.map(t => `${t}GrowthRateAddition`)].includes(part.kind)) {
     return true;
   }
+  if (part.min > 0) {
+    if (part.kind === "ProducePointAdditionDisableTrigger" && part.when === "p_trigger-produce_start-initial") return true;
+    if (part.kind === "LessonPresentProducePointUp" &&
+        (part.when === "p_trigger-end_lesson_before_present-lesson" ||
+          TYPES.some(t => part.when === `p_trigger-end_lesson_before_present-lesson_${t.toLowerCase()}_sp`))) return true;
+    if (part.kind === "ShopProduceDrinkPriceDiscountMultiple" && part.when === "p_trigger-start_shop-no_description") return true;
+  }
   return TYPES.some(t => part.kind === `${t}Addition` && part.when === `p_trigger-end_lesson-lesson_${t.toLowerCase()}_sp`);
 }
 
@@ -301,7 +354,7 @@ export function runAudit(root) {
     for (const ev of rawCard.events) {
       for (const p of ev.effects) {
         if (["MaxStaminaAddition", "StaminaRecoverFix"].includes(p.kind) && !ev.choices.length) hasEvalStamina = true;
-        if (!["VocalAddition", "DanceAddition", "VisualAddition", "MaxStaminaAddition", "StaminaRecoverFix"].includes(p.kind)) {
+        if (!["VocalAddition", "DanceAddition", "VisualAddition", "MaxStaminaAddition", "StaminaRecoverFix", "ProducePointAddition"].includes(p.kind)) {
           coverage.unevaluatedEventCounts[p.kind] = (coverage.unevaluatedEventCounts[p.kind] ?? 0) + 1;
         }
       }
@@ -420,8 +473,8 @@ export function runAudit(root) {
     }
 
     for (const ev of raw.events) {
-      const evalParts = ev.effects.filter(p => ["VocalAddition", "DanceAddition", "VisualAddition", "MaxStaminaAddition", "StaminaRecoverFix"].includes(p.kind));
-      const unevalParts = ev.effects.filter(p => !["VocalAddition", "DanceAddition", "VisualAddition", "MaxStaminaAddition", "StaminaRecoverFix"].includes(p.kind));
+      const evalParts = ev.effects.filter(p => ["VocalAddition", "DanceAddition", "VisualAddition", "MaxStaminaAddition", "StaminaRecoverFix", "ProducePointAddition"].includes(p.kind));
+      const unevalParts = ev.effects.filter(p => !["VocalAddition", "DanceAddition", "VisualAddition", "MaxStaminaAddition", "StaminaRecoverFix", "ProducePointAddition"].includes(p.kind));
       if (!ev.choices.length && evalParts.length) {
         scenarioEffects.push({
           slot: `ev${ev.no}`,
@@ -478,7 +531,12 @@ export function runAudit(root) {
         helper: { id: deck.helper.id, name: cardFor(deck.helper.id).name, level: deck.helper.level, type: cardFor(deck.helper.id).type },
         offAttrCards: [...deck.own, deck.helper]
           .map(c => cardFor(c.id))
-          .filter(c => c.type !== LABELS[idolFor(input.idolId).main] && c.type !== "アシスト")
+          .filter(c => {
+            const idl = idolFor(input.idolId);
+            if (c.type === LABELS[idl.main] || c.type === "アシスト") return false;
+            if (input.goal === "final_high" && idl.second !== undefined && c.type === LABELS[idl.second]) return false;
+            return true;
+          })
           .map(c => `${c.name}(${c.type})`),
         axes: deck.axes,
         before: deck.before,
@@ -576,23 +634,18 @@ export function runAudit(root) {
     meta: {
       revision: supportRaw.meta.revision,
       dataDate: supportRaw.meta.date,
-      logicVersion: "hif-0.6.2",
+      logicVersion: "hif-0.6.3",
       auditScenario: HIF_AUDIT_SCENARIO,
     },
     scoringSpec: {
       normal: {
-        axes: ["SP終了時", "SP補正", "レッスンボーナス"],
-        targets: [68, 800, 300],
-        weights_v06: { qualifier_stable: scoring("qualifier_stable").weights, final_high: scoring("final_high").weights },
+        qualifier_stable: scoring("qualifier_stable"),
+        final_high: scoring("final_high"),
         weights_legacy: { qualifier_stable: scoring("qualifier_stable", undefined, true).weights, final_high: scoring("final_high", undefined, true).weights },
       },
       scenario: {
-        axes: ["主力加算", "SP補正", "体力支援"],
-        targets: [HIF_AUDIT_SCENARIO.gainTarget, 800, HIF_AUDIT_SCENARIO.staminaTarget],
-        weights_v06: {
-          qualifier_stable: scoring("qualifier_stable", HIF_AUDIT_SCENARIO).weights,
-          final_high: scoring("final_high", HIF_AUDIT_SCENARIO).weights,
-        },
+        qualifier_stable: scoring("qualifier_stable", HIF_AUDIT_SCENARIO),
+        final_high: scoring("final_high", HIF_AUDIT_SCENARIO),
         weights_legacy: {
           qualifier_stable: scoring("qualifier_stable", HIF_AUDIT_SCENARIO, true).weights,
           final_high: scoring("final_high", HIF_AUDIT_SCENARIO, true).weights,
@@ -662,16 +715,18 @@ export function renderMarkdown(report) {
     "",
     `- 調査データ版: \`${meta.revision.slice(0, 12)}\`（${meta.dataDate}） / 採点ロジック: \`${meta.logicVersion}\``,
     "- **取り扱い注意**: 本記録は非公式の調査データ（実カード名・数値）を含むため、`gakumas-research/` にのみ保存し、公開リポジトリ・配布ビルドには含めない。",
-    "- 再生成コマンド: `node scripts/audit-hif-eval.mjs --markdown > ../gakumas-research/eval-audit-p0.md`",
+    "- 再生成コマンド: `node scripts/audit-hif-eval.mjs --markdown > ../gakumas-research/eval-audit-issue-15.md`（旧版記録 `eval-audit-p0.md` 等を上書きしないこと）",
     "",
-    "## 1. 現行の採点対象・必要Lv・発動条件・配点（通常時 vs 条件付き試算）",
+    "## 1. 現行の採点対象・必要Lv・発動条件・配点（通常時 vs 条件付き試算 / 選抜安定 vs 本戦高評価）",
     "",
-    "| モード | 評価項目（軸） | 目標上限 | 選抜安定 配点 | 本戦高評価 配点 | 採点対象とする効果・発動条件 |",
-    "| --- | --- | --- | --- | --- | --- |",
-    `| 通常時（SPのみ） | ${scoringSpec.normal.axes.join(" / ")} | ${scoringSpec.normal.targets[0]} / ${scoringSpec.normal.targets[1] / 10}% / ${scoringSpec.normal.targets[2] / 10}% | ${scoringSpec.normal.weights_v06.qualifier_stable.join(" / ")}（計15点） | ${scoringSpec.normal.weights_v06.final_high.join(" / ")}（計20点） | Pアイドル特訓・才能開花（3凸成長率差含む）＋サポカの**主力1属性のみ**のSP発生率・SP終了時上昇・レッスンボーナス |`,
-    `| 条件付き試算（行動・体力を含む） | ${scoringSpec.scenario.axes.join(" / ")} | ${scoringSpec.scenario.targets[0]} / ${scoringSpec.scenario.targets[1] / 10}% / ${scoringSpec.scenario.targets[2]} | ${scoringSpec.scenario.weights_v06.qualifier_stable.join(" / ")}（計19点） | ${scoringSpec.scenario.weights_v06.final_high.join(" / ")}（計17点） | 上記（サポカのSP終了時上昇・レッスンボーナス換算に${meta.auditScenario.spLessons ?? 1}回分を適用）＋ \`countRaw >= 0\`（0は無制限仮定）かつ \`rateRaw = 0\` の開始時・8行動・SP終了時体力回復＋選択肢なしイベントの主力加算・最大体力・体力回復 |`,
+    "| モード・目標 | 評価項目（軸） | 目標上限 | 配点 | 採点対象とする効果・発動条件 |",
+    "| --- | --- | --- | --- | --- |",
+    `| 通常時・選抜安定 | ${scoringSpec.normal.qualifier_stable.axes.join(" / ")} | ${scoringSpec.normal.qualifier_stable.targets.map((t, i) => formatAxisValue(t, scoringSpec.normal.qualifier_stable.axes[i])).join(" / ")} | ${scoringSpec.normal.qualifier_stable.weights.join(" / ")}（計${scoringSpec.normal.qualifier_stable.weights.reduce((a, b) => a + b, 0)}点） | 主力SP発生率・SP終了時上昇・レッスンボーナス（3凸差含む）＋**選抜リソース**（初期Ppt・差し入れPpt増・相談割引換算）。第2属性は含めない |`,
+    `| 通常時・本戦高評価 | ${scoringSpec.normal.final_high.axes.join(" / ")} | ${scoringSpec.normal.final_high.targets.map((t, i) => formatAxisValue(t, scoringSpec.normal.final_high.axes[i])).join(" / ")} | ${scoringSpec.normal.final_high.weights.join(" / ")}（計${scoringSpec.normal.final_high.weights.reduce((a, b) => a + b, 0)}点） | 主力SP発生率・SP終了時上昇・レッスンボーナス（3凸差含む）＋**第2属性**（SP終了時・SP補正・レッスンボーナス換算）。**選抜限定Ppt・割引は非計上** |`,
+    `| 条件付き試算・選抜安定 | ${scoringSpec.scenario.qualifier_stable.axes.join(" / ")} | ${scoringSpec.scenario.qualifier_stable.targets.map((t, i) => formatAxisValue(t, scoringSpec.scenario.qualifier_stable.axes[i])).join(" / ")} | ${scoringSpec.scenario.qualifier_stable.weights.join(" / ")}（計${scoringSpec.scenario.qualifier_stable.weights.reduce((a, b) => a + b, 0)}点） | 上記（SP終了時上昇・レッスンボーナス換算に${meta.auditScenario.spLessons ?? 1}回分を適用）＋開始時・H.I.F頻出行動（おでかけ・活動支給・授業・デッキ20枚SP・通常/全レッスン・相談/削除/購入等）・プラン相性（方針一致カード獲得/強化/削除）・SP/活動支給体力回復・選択肢なしイベント（Ppt含む） |`,
+    `| 条件付き試算・本戦高評価 | ${scoringSpec.scenario.final_high.axes.join(" / ")} | ${scoringSpec.scenario.final_high.targets.map((t, i) => formatAxisValue(t, scoringSpec.scenario.final_high.axes[i])).join(" / ")} | ${scoringSpec.scenario.final_high.weights.join(" / ")}（計${scoringSpec.scenario.final_high.weights.reduce((a, b) => a + b, 0)}点） | 上記の主力加算・SP補正・体力支援（配点減）に加え、**第2属性**（第2属性SP・レッスンボーナス・行動・プラン相性・イベント）を加点。**選抜限定Pポイント・割引は非計上（二重計上なし）** |`,
     "",
-    `- 今回の条件付き試算の前提（ゲーム内未確認の仮定）: 主力加算目標 \`+${meta.auditScenario.gainTarget}\`、体力支援目標 \`+${meta.auditScenario.staminaTarget}\`、想定SP \`${meta.auditScenario.spLessons ?? 1}回\`、イベントあり、試験終了3・Pアイテム獲得4・ドリンク獲得4・カード削除2・カード変更1・カスタマイズ2・相談開始2・カード購入2。`,
+    `- 今回の条件付き試算の前提（ゲーム内未確認の仮定）: 主力加算目標 \`+${meta.auditScenario.gainTarget}\`、体力支援目標 \`+${meta.auditScenario.staminaTarget}\`、想定SP \`${meta.auditScenario.spLessons ?? 1}回\`、イベントあり（イベント強化倍率は#5待ちで未適用）、試験終了${meta.auditScenario.counts.audition}・Pアイテム${meta.auditScenario.counts.item}・ドリンク${meta.auditScenario.counts.drink}・削除${meta.auditScenario.counts.delete}・変更${meta.auditScenario.counts.change}・カスタム${meta.auditScenario.counts.customize}・相談${meta.auditScenario.counts.shop}・購入${meta.auditScenario.counts.buy}・おでかけ${meta.auditScenario.counts.activity}・活動支給${meta.auditScenario.counts.present}・授業${meta.auditScenario.counts.school}・通常レッスン${meta.auditScenario.counts.normalLesson}・デッキ20枚SP${meta.auditScenario.counts.spDeck20}・カード獲得${meta.auditScenario.counts.cardGet}・カード強化${meta.auditScenario.counts.cardUpgrade}。`,
     "- 必要Lvルール: サポカ効果は同一効果枠ごとに「指定Lv以下で最後に解放された行」のみ採用。Pアイドルの特訓・才能開花も同様に段階ごとに同一枠を置換。",
     "",
     "## 2. 全222枚に対する評価カバレッジと未評価効果の分類",
@@ -738,39 +793,37 @@ export function renderMarkdown(report) {
       renderComparisonTable("C. 全体探索（通常時：SPのみ）", comp.fullNormal),
       renderComparisonTable("D. 全体探索（条件付き試算：行動・体力を含む）", comp.fullScenario),
     ]),
-    "## 6. 攻略上の推奨編成との差分切り分け・改修候補・未確認の仮定",
+    "## 6. 攻略上の推奨編成との差分切り分け・改修状況・未確認の仮定",
     "",
-    "### 差分の切り分け（条件差 / 未評価効果 / 配点・上限）",
+    "### 差分の切り分け（条件差 / 反映済み効果 / 役割分担・未確認項目）",
     "",
-    "1. **P0改修後の採点と順位**",
-    "   - 同点時は基本点、属性の適合度（主力2・アシスト1・その他0の合計）、上限適用前の加重得点、ID順で比較する。",
-    "   - 全体探索では自前と助っ人を入れ替えた同一6枚をまとめ、最上位の組み合わせを残す。",
-    "2. **未評価効果による推奨カード落ち（攻略編成との最大乖離）**",
-    `   - **体力支援の極端な偏り**: 体力系効果を持つカードのうち評価対象は**${coverage.staminaEvaluatedCards}枚のみ**、未評価（SP終了時回復+5〜+7等）が**${coverage.staminaUnevaluatedCards}枚**。選抜安定で体力支援の配点比が7/19（36.8%）と大きいため、評価対象の7枚（アシストSSR・最大体力SR）が枠を独占する。`,
-    `   - **レッスンボーナス（\`*GrowthRateAddition\`）の完全未評価（${coverage.unevaluatedSlotCounts.lesson_bonus ?? 0}枠）**: 最大+8.5%を持つ主力SSR群が通常時0点・試算時イベントのみになり選外に落ちる。`,
-    `   - **H.I.F頻出行動・プラン相性・デッキ20枚SPの未評価**: プラン相性カード獲得/強化/削除（${coverage.unevaluatedSlotCounts.plan_synergy ?? 0}枠）、活動支給（${coverage.unevaluatedSlotCounts.hif_present ?? 0}枠）、おでかけ（${coverage.unevaluatedSlotCounts.hif_activity ?? 0}枠）、授業（${coverage.unevaluatedSlotCounts.school_event ?? 0}枠）、デッキ20枚以上SP（${coverage.unevaluatedSlotCounts.hif_deck20_sp ?? 0}枠）が未評価。同一アシストカードでもVo（相談開始時）のみ評価されDa（おでかけ終了時）・Vi（活動支給時）が0になる非対称が発生。`,
-    `   - **対応済みアクションの \`countRaw=0\` 除外（${coverage.mappedActionZeroCountSlots}枠）**: 削除・相談・ドリンク獲得の無制限想定スキルが評価から落ちている。`,
-    `   - **固有Pアイテム/スキルカード・Pポイント・第2属性・Pアイドル成長率**: イベントの \`ProduceReward\`（${coverage.unevaluatedEventCounts.ProduceReward ?? 0}件）・強化/変更/削除、Pポイント/割引（${coverage.unevaluatedSlotCounts.produce_point ?? 0}枠）、H.I.F審査の第2属性（上位2属性育成）、Pアイドル3凸成長率差が未評価。`,
+    "1. **P0〜P2（`hif-0.6.1`〜`hif-0.6.3`）で反映済みの項目**",
+    "   - **配点・上限・タイブレーク（P0）**: 想定SP回数（既定4回）を適用し、同点時は基本点→属性適合度→上限適用前の加重得点→ID順で比較。全体探索では同一6枚の自前/助っ人入替を重複抑止。",
+    "   - **レッスンボーナス・SP体力回復・回数0行動（P1）**: レッスンボーナス（96枠＋Pアイドル3凸成長率差）、SP終了時体力回復、対応済み行動の `countRaw=0`（回数無制限仮定）を反映。",
+    `   - **H.I.F頻出行動・プラン相性・第2属性・選抜/本戦分離（P2 / #15）**: おでかけ・活動支給（体力回復含む）・授業・デッキ20枚以上SP・通常/全レッスン・特定カード獲得/強化/削除（方針一致・種別比率）を反映し、アシストカードの属性非対称を解消。評価対象の体力支援カードは**${coverage.staminaEvaluatedCards}枚**（未評価**${coverage.staminaUnevaluatedCards}枚**）。選抜安定ではPポイント・割引（選抜リソース）を評価し、本戦高評価では選抜限定リソースを計上せず第2属性・レッスンボーナス重視へ分離。`,
+    "2. **役割分担・意図的に未適用としている項目（P3 / #2・#5 連携）**",
+    `   - **固有Pアイテム/スキルカード（\`ProduceReward\` ${coverage.unevaluatedEventCounts.ProduceReward ?? 0}件、イベント強化/変更/削除）**: 使用数追加+1や圧縮等の文脈依存価値は自動数値化せず、Issue #2 の**承認済み攻略ルール**（単体推奨・相性ペア）で根拠付き反映する役割分担とする。`,
+    `   - **イベント強化倍率（\`meta_event_mod\` ${coverage.unevaluatedSlotCounts.meta_event_mod ?? 0}枠: サポイベ上昇率・回復増・Ppt増・強化確率増）**: 実機での乗算有無・適用式が未照合のため、**Issue #5（実機照合）待ち**として未適用に保つ。`,
+    `   - **残るニッチ行動枠**: 休む（${coverage.unevaluatedSlotCounts.refresh ?? 0}枠）・ドリンク購入（${coverage.unevaluatedSlotCounts.buy_drink ?? 0}枠）・その他特殊条件（${(coverage.unevaluatedSlotCounts.other ?? 0) + (coverage.unevaluatedSlotCounts.card_upgrade ?? 0)}枠）は未評価のまま残している。`,
     "3. **条件差（入力・攻略前提の違い）**",
-    "   - 今回の比較は承認済み攻略ルール0件で実施。固定比較は調査時の個別Lv、全体探索は最大Lvを使用。実プレイでは所持凸数/Lv差（例：Lv30→31、Lv45→46、Lv50→51の解放境界）、育成方針（おでかけ型/ドリンク型/22枚調整）、H.I.Fボーナス解放状況、選抜限定効果（Pポイント・ドリンク）と本戦持ち越し効果の区別が差を生む。",
+    "   - 今回の比較は承認済み攻略ルール0件で実施。固定比較は調査時の個別Lv、全体探索は最大Lvを使用。実プレイでは所持凸数/Lv差（例：Lv30→31、Lv45→46、Lv50→51の解放境界）、育成方針（おでかけ型/ドリンク型/22枚調整）、H.I.Fボーナス解放状況が差を生む。",
     "",
-    "### 改修候補（選ぶカードが変わる順）",
+    "### 改修状況（P0〜P3）",
     "",
-    "1. **P0（対応済み）: 上限設計・タイブレーク・SP回数係数の是正** — 満点飽和による他属性SR混入と「同一6枚の助っ人入替重複」を抑え、条件付き試算でSP終了時上昇に想定SP回数を掛けた。",
-    "2. **P1: レッスンボーナス（`*GrowthRateAddition`）の評価軸追加** — 96枠の成長率を採点対象に加え、本戦高評価での重みを上げる（Pアイドル3凸成長率差との整合も検討）。",
-    "3. **P1: 体力支援の網羅（SP終了時回復29枠）と対応済み行動の `countRaw=0`（40枠）救済** — 体力支援の7枚独占を解消し、相談/削除/ドリンクの無制限想定枠を回数上限の仮定付きで反映。",
-    "4. **P2: H.I.F頻出行動（おでかけ・活動支給・授業・デッキ20枚SP・通常レッスン）とプラン相性（特定カード獲得/強化/削除）の反映** — 行動メニュー拡張とプラン・育成方針（好印象/集中/好調/温存/やる気）一致の加点。",
-    "5. **P2: 「選抜安定」と「本戦高評価」の差別化（選抜限定 vs 本戦持ち越し＋第2属性）** — Pポイント/割引は選抜安定寄り、レッスンボーナス・第2属性・デッキ20枚SP・本戦持ち越しPアイテムは本戦高評価寄りへ分離。",
-    "6. **P3: 固有Pアイテム/スキルカード（`ProduceReward` 208件）とイベント強化倍率の扱い** — 全自動モデル化は避け、重要カードは優先順位2の「承認済み攻略ルール」で根拠付き補正し、イベント倍率（`SupportCardEventParameterAdditionValueUp` 等）は実機確認後に反映。",
+    "1. **P0（対応済み・`hif-0.6.1`）**: 上限設計・タイブレーク・同一6枚重複抑止・SP回数係数の導入。",
+    "2. **P1（対応済み・`hif-0.6.2`）**: レッスンボーナス（96枠＋3凸成長率差）・SP終了時体力回復・対応済み行動 `countRaw=0`（40枠）の反映。",
+    "3. **P2（対応済み・`hif-0.6.3` / #15）**: H.I.F頻出行動（おでかけ・活動支給・授業・デッキ20枚SP・通常レッスン）・プラン相性（特定カード獲得/強化/削除）・第2属性・選抜/本戦の評価分離（選抜限定Ppt/割引の非二重計上）を反映。",
+    "4. **P3（役割分担・実機照合待ち）**: 固有Pアイテム/スキルカード（`ProduceReward`）は #2 の承認済み攻略ルール運用へ委ね、イベント強化倍率（サポイベ上昇率・回復増）の適用要否は #5 の実機照合結果に基づいて判断する。",
     "",
-    "### ゲーム内未確認の仮定（要実機照合）",
+    "### ゲーム内未確認の仮定（要実機照合・#5）",
     "",
     "- `effects.json` の `countRaw === 0` が「プロデュース中回数無制限」を意味するか（一部が1回限定や特殊条件でないか）。",
-    "- `SupportCardEventParameterAdditionValueUp`（218枚）や `SupportCardEventStaminaRecoverUp`（2枚）が、`support.json` の `events` 基礎値にそのまま乗算（例：+1000‰＝2倍）されるか。",
+    "- `SupportCardEventParameterAdditionValueUp`（218枚）や `SupportCardEventStaminaRecoverUp`（2枚）が、`support.json` の `events` 基礎値にそのまま乗算（例：+1000‰＝2倍）されるか（現在は未適用・#5待ち）。",
     "- H.I.FのSP発生率の合算式・上限（80%で頭打ちか、100%超に意味があるか、基礎確率がいくらか）。",
-    "- H.I.Fの実際のレッスン回数・SPレッスン回数・おでかけ/相談/カード獲得回数（H.I.F.ワッペン20回起動・デッキ22枚維持の到達タイミング）。",
-    "- 選抜試験で獲得したPポイント・ドリンク・Pアイテム・ステータス・カードのうち、本戦に持ち越される範囲と持ち越されない範囲（攻略記事ベースではPポイント・ドリンク非持ち越しだが実機未照合）。",
-    "- 第1属性と第2属性のスコア係数（`hif.json` の `coefficients` 補間・丸めとスター性倍率の適用式）。",
+    "- H.I.Fの実際のレッスン回数・SPレッスン回数・おでかけ/活動支給/授業/相談/カード獲得/強化回数、およびデッキ20枚以上条件が何回目のSPから有効になるか。",
+    "- プラン相性トリガー（方針一致カード獲得・8枚条件・メンタル/アクティブ/SSR種別）の実際の発動比率。",
+    "- 選抜リソース（差し入れPポイント増・相談ドリンク割引）のPポイント換算係数、および選抜から本戦への持ち越し範囲（Pポイント・ドリンク非持ち越し前提）。",
+    "- 第1属性と第2属性のスコア係数（`hif.json` の `coefficients` 補間・丸め）、第2属性の想定SP/通常レッスン回数（主力の半分仮定）、およびスター性倍率の適用式。",
     "- 既存 `verification.md` の未確認項目（所持済みカードの借用可否、同ID併用可否、Lv境界30→31、特訓・凸数の表示値一致）。",
   ];
   return lines.join("\n");
