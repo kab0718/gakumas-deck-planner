@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import claims from "../fixtures/knowledge-v1.json" with { type: "json" };
 import { search } from "../src/planner.ts";
-import { defaults, extraEffects, idolStats, validScenario } from "../src/scenario.ts";
+import { defaults, extraEffects, idolStats, spMultiplier, validScenario } from "../src/scenario.ts";
 import { validKnowledge } from "../src/knowledge.ts";
 import { sample, toInput } from "../src/profile.ts";
 import { bestTeams } from "../src/partial.ts";
@@ -21,6 +21,14 @@ test("条件と上限を守り、解放段階が変わると前の効果を破�
   assert.equal(validScenario({...conditions, counts:{...conditions.counts,audition:4}}), false);
   assert.equal(validScenario({...conditions,staminaTarget:0}),false);
   assert.equal(validScenario({...conditions,counts:{}}),false);
+  assert.equal(validScenario({...conditions,spLessons:0}),false);
+  assert.equal(validScenario({...conditions,spLessons:11}),false);
+  assert.equal(validScenario({...conditions,spLessons:4}),true);
+  const legacyScenario = { gainTarget: 150, staminaTarget: 10, events: false, counts: defaults.counts };
+  assert.equal(validScenario(legacyScenario),true);
+  assert.equal(spMultiplier(undefined),1);
+  assert.equal(spMultiplier(legacyScenario),1);
+  assert.equal(spMultiplier(defaults),4);
 });
 
 test("特訓・才能開花のステータス差分をそれぞれの系列だけで累積", () => {
@@ -56,4 +64,25 @@ test("同点順と補正の上限を3軸の集約探索でも維持する", () =
   input.legacy = true;
   assert.equal(search(input).decks[0].bonus,5);
   assert.equal(search({...input,helperId:"H1",knowledge:{...input.knowledge,rules:rules.map(r=>({...r,direction:"caution"}))}}).decks[0].bonus,-5);
+});
+
+test("v0.6.1 同点時は主力適合数→未キャップ実数値で順位を決め、同一6枚重複を除き同値類枝刈りでも件数と上位が一致", () => {
+  // All combinations saturate [10, 100, 10] -> tie-break must pick align=2 cards & higher raw over earliest IDs,
+  // and top 3 must be 3 distinct 2-card sets (own 1 + helper 1).
+  const options = [
+    { id: "C00", align: 0, own: [0, 0, 0], helper: [0, 0, 0] },
+    ...Array.from({ length: 12 }, (_, i) => ({
+      id: "C" + String(i + 1).padStart(2, "0"), align: 0, own: [0, 0, 0], helper: [0, 0, 0],
+    })),
+    { id: "Z1", align: 2, own: [15, 100, 10], helper: [15, 100, 10] },
+    { id: "Z2", align: 2, own: [20, 100, 10], helper: [20, 100, 10] },
+    { id: "Z3", align: 2, own: [12, 100, 10], helper: [12, 100, 10] },
+    { id: "Z4", align: 1, own: [30, 100, 10], helper: [30, 100, 10] },
+  ];
+  const res = bestTeams(options, 1, [0, 0, 0], [10, 100, 10], [6, 6, 7], 0, undefined, false);
+  assert.equal(res.count, options.length * (options.length - 1));
+  const sets = res.top.map(t => [...t.ids, t.helper].sort().join("+"));
+  assert.equal(new Set(sets).size, 3);
+  // Top 3 distinct pairs among Z1, Z2, Z3 (align=4 each) ordered by raw gain: Z1+Z2 (35), Z2+Z3 (32), Z1+Z3 (27)
+  assert.deepEqual(sets, ["Z1+Z2", "Z2+Z3", "Z1+Z3"]);
 });

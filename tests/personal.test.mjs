@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { test } from "node:test";
 import { readPersonal } from "../scripts/personal.mjs";
 import { cards, idols, installPersonal, forIdol, cardFor, eligible } from "../src/catalog.ts";
-import { active, search } from "../src/planner.ts";
+import { active, compareDecks, search } from "../src/planner.ts";
 import { initialProfile, load, save, storageKey, toInput } from "../src/profile.ts";
 import { bestTeams } from "../src/partial.ts";
 
@@ -126,9 +126,46 @@ test("3軸・攻略補正ありの集約探索を自前5枚の全組み合わせ
     if (fixed.length === 5) all.push(...search({...input,fixed}).decks);
   }
   const key = deck=>deck.own.map(c=>c.id).concat(deck.helper.id).join("/");
-  all.sort((a,b)=>b.total-a.total || b.basic-a.basic || key(a).localeCompare(key(b)));
+  const setKey = deck=>[...deck.own.map(c=>c.id),deck.helper.id].sort().join("/");
+  all.sort((a,b)=>compareDecks(a,b,false));
+  const expected = [];
+  const seenSets = new Set();
+  for (const deck of all) {
+    const sk = setKey(deck);
+    if (seenSets.has(sk)) continue;
+    seenSets.add(sk);
+    expected.push(deck);
+    if (expected.length === 3) break;
+  }
   const result = search(input);
   assert.equal(result.count,168);
-  assert.deepEqual(result.decks.map(key),all.slice(0,3).map(key));
-  assert.deepEqual(result.decks.map(d=>d.total),all.slice(0,3).map(d=>d.total));
+  assert.deepEqual(result.decks.map(key),expected.map(key));
+  assert.deepEqual(result.decks.map(d=>d.total),expected.map(d=>d.total));
+});
+
+test("v0.6.1 想定SP回数でSP終了時上昇がスケールし、全体探索で同一6枚重複と他属性混入を防ぐ", {skip: !existsSync(reference)}, async () => {
+  const {defaults} = await import("../src/scenario.ts");
+  const data = readPersonal(root);
+  installPersonal(data);
+  const idol = idols.find(i => i.plan === "logic" && i.main === 1);
+  const spGainCard = cards.find(c => eligible(c, idol.id) && forIdol(active(c.changes, c.max), idol.id).some(r => r[2][0] > 0));
+  const filler = cards.filter(c => eligible(c, idol.id) && c.id !== spGainCard.id).slice(0, 5);
+  const owned = Object.fromEntries([spGainCard, ...filler.slice(0, 4)].map(c => [c.id, c.max]));
+  const helperPool = { [filler[4].id]: filler[4].max };
+  const baseInput = { ...toInput(initialProfile()), idolId: idol.id, training: 6, awakening: 2,
+    owned, fixed: Object.keys(owned), helperPool };
+  const sp1 = search({ ...baseInput, scenario: { ...defaults, spLessons: 1 } }).decks[0];
+  const sp4 = search({ ...baseInput, scenario: { ...defaults, spLessons: 4 } }).decks[0];
+  const unitGain = forIdol(active(spGainCard.changes, spGainCard.max), idol.id).reduce((s, r) => s + r[2][0], 0);
+  assert.ok(sp4.after[0] - sp1.after[0] >= unitGain * 3);
+  assert.ok(sp4.own.find(c => c.id === spGainCard.id).effects.some(r => r[1] === "SP終了×4"));
+
+  const allOwned = Object.fromEntries(cards.filter(c => eligible(c, idol.id)).map(c => [c.id, c.max]));
+  const full = search({ ...toInput(initialProfile()), idolId: idol.id, training: 6, awakening: 2,
+    owned: allOwned, fixed: [], helperPool: allOwned,
+    scenario: { ...defaults, events: true, counts: { ...defaults.counts, audition: 3, item: 4 } } });
+  const uniqueSets = new Set(full.decks.map(d => [...d.own.map(c => c.id), d.helper.id].sort().join("/")));
+  assert.equal(uniqueSets.size, 3);
+  const top1Types = [...full.decks[0].own, full.decks[0].helper].map(c => cardFor(c.id).type);
+  assert.ok(top1Types.every(t => t === "Da" || t === "アシスト"));
 });

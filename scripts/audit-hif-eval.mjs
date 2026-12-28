@@ -50,8 +50,6 @@ export const FEATURED_CARD_IDS = [
 // Realistic H.I.F selection scenario assumptions (explicitly marked as unverified assumptions).
 export const HIF_AUDIT_SCENARIO = {
   ...defaults,
-  gainTarget: 150,
-  staminaTarget: 10,
   events: true,
   counts: { audition: 3, item: 4, drink: 4, delete: 2, change: 1, customize: 2, shop: 2, buy: 2 },
 };
@@ -564,7 +562,7 @@ export function runAudit(root) {
     meta: {
       revision: supportRaw.meta.revision,
       dataDate: supportRaw.meta.date,
-      logicVersion: "hif-0.6.0",
+      logicVersion: "hif-0.6.1",
       auditScenario: HIF_AUDIT_SCENARIO,
     },
     scoringSpec: {
@@ -659,7 +657,7 @@ export function renderMarkdown(report) {
     `| 通常時（SPのみ） | ${scoringSpec.normal.axes.join(" / ")} | ${scoringSpec.normal.targets[0]} / ${scoringSpec.normal.targets[1] / 10}% | ${scoringSpec.normal.weights_v06.qualifier_stable.join(" / ")}（計12点） | ${scoringSpec.normal.weights_v06.final_high.join(" / ")}（計14点） | Pアイドル特訓・才能開花＋サポカの**主力1属性のみ**のSP発生率（ProduceStart）とSP終了時上昇（1回分） |`,
     `| 条件付き試算（行動・体力を含む） | ${scoringSpec.scenario.axes.join(" / ")} | ${scoringSpec.scenario.targets[0]} / ${scoringSpec.scenario.targets[1] / 10}% / ${scoringSpec.scenario.targets[2]} | ${scoringSpec.scenario.weights_v06.qualifier_stable.join(" / ")}（計19点） | ${scoringSpec.scenario.weights_v06.final_high.join(" / ")}（計17点） | 上記（SP終了時は1回分のみ合算）＋ \`countRaw > 0\` かつ \`rateRaw = 0\` の開始時・8行動（試験/アイテム/ドリンク/削除/変更/カスタム/相談/購入）＋選択肢なしイベントの主力加算・最大体力・体力回復 |`,
     "",
-    `- 今回の条件付き試算の前提（ゲーム内未確認の仮定）: 主力加算目標 \`+${meta.auditScenario.gainTarget}\`、体力支援目標 \`+${meta.auditScenario.staminaTarget}\`、イベントあり、試験終了3・Pアイテム獲得4・ドリンク獲得4・カード削除2・カード変更1・カスタマイズ2・相談開始2・カード購入2。`,
+    `- 今回の条件付き試算の前提（ゲーム内未確認の仮定）: 主力加算目標 \`+${meta.auditScenario.gainTarget}\`、体力支援目標 \`+${meta.auditScenario.staminaTarget}\`、想定SP \`${meta.auditScenario.spLessons ?? 1}回\`、イベントあり、試験終了3・Pアイテム獲得4・ドリンク獲得4・カード削除2・カード変更1・カスタマイズ2・相談開始2・カード購入2。`,
     "- 必要Lvルール: サポカ効果は同一効果枠ごとに「指定Lv以下で最後に解放された行」のみ採用。Pアイドルの特訓・才能開花も同様に段階ごとに同一枠を置換。",
     "",
     "## 2. 全222枚に対する評価カバレッジと未評価効果の分類",

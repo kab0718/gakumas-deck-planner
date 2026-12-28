@@ -31,7 +31,7 @@ export function ScenarioPanel({ value, change }: {
       <button aria-pressed={!!value} onClick={() => { if (!value) { change(defaults); setEditing(true); } }}>行動・体力を含む</button>
     </div>
     {value && <p>主力加算の目標 +{value.gainTarget} ・ 体力支援 +{value.staminaTarget} ・
-      イベント{value.events ? "あり" : "なし"}{Object.entries(value.counts).filter(([,n])=>n)
+      想定SP {value.spLessons ?? 1}回 ・ イベント{value.events ? "あり" : "なし"}{Object.entries(value.counts).filter(([,n])=>n)
         .map(([key,n])=>" ・ "+actions[key as Action]+n+"回").join("")}</p>}
     {editing && <form key={JSON.stringify(value)} onSubmit={e => {
       e.preventDefault();
@@ -39,13 +39,14 @@ export function ScenarioPanel({ value, change }: {
       const counts = { ...scenario.counts };
       for (const key of Object.keys(actions) as Action[]) counts[key] = Number(data.get(key));
       change({ gainTarget: Number(data.get("gain")), staminaTarget: Number(data.get("stamina")),
-        events: data.has("events"), counts });
+        spLessons: Number(data.get("spLessons")), events: data.has("events"), counts });
       setEditing(false);
     }}>
-      <p>主力のSP終了1回に、開始時の加算と指定した行動の効果を足します。体力支援は最大体力増加と回復量の合計です。目標値は試算用の仮定です。</p>
+      <p>主力のSP終了時上昇に想定SP回数を掛け、開始時の加算と指定した行動の効果を足します。体力支援は最大体力増加と回復量の合計です。目標値と回数は試算用の仮定です。</p>
       <div className="counts">
-        <label>主力加算の目標<input name="gain" required type="number" min={1} max={1000} defaultValue={scenario.gainTarget}/></label>
+        <label>主力加算の目標<input name="gain" required type="number" min={1} max={2000} defaultValue={scenario.gainTarget}/></label>
         <label>体力支援の目標<input name="stamina" required type="number" min={1} max={100} defaultValue={scenario.staminaTarget}/></label>
+        <label>想定SPレッスン回数<input name="spLessons" required type="number" min={1} max={10} defaultValue={scenario.spLessons ?? 4}/></label>
       </div>
       <b>選抜での想定回数</b>
       <div className="counts">{(Object.keys(actions) as Action[]).map(key =>

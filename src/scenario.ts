@@ -7,19 +7,22 @@ export const actions = {
 };
 export type Action = keyof typeof actions;
 export type Scenario = {
-  gainTarget: number; staminaTarget: number; events: boolean;
+  gainTarget: number; staminaTarget: number; spLessons?: number; events: boolean;
   counts: Record<Action, number>;
 };
 export type Modifier = [number, string, Action | "start" | "event", number, number[]];
 export const defaults: Scenario = {
-  gainTarget: 150, staminaTarget: 10, events: false,
+  gainTarget: 400, staminaTarget: 25, spLessons: 4, events: false,
   counts: { audition: 0, item: 0, drink: 0, delete: 0, change: 0, customize: 0, shop: 0, buy: 0 },
 };
+
+export const spMultiplier = (scenario?: Scenario) => scenario ? (scenario.spLessons ?? 1) : 1;
 
 export function validScenario(value: unknown): value is Scenario {
   const s = value as Scenario;
   const valid = (n: number, low: number, high: number) => Number.isInteger(n) && n >= low && n <= high;
-  return !!s && typeof s.events === "boolean" && valid(s.gainTarget,1,1000) && valid(s.staminaTarget,1,100)
+  return !!s && typeof s.events === "boolean" && valid(s.gainTarget,1,2000) && valid(s.staminaTarget,1,100)
+    && (s.spLessons === undefined || valid(s.spLessons,1,10))
     && !!s.counts && Object.keys(actions).every(key => valid(s.counts[key as Action],0,key === "audition" ? 3 : 10));
 }
 
