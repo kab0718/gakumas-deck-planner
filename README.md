@@ -21,6 +21,16 @@ npm run dev
 
 ## 開発
 
+[実用化の優先順位](docs/roadmap.md#実用化の優先順位) · [評価の検証記録](docs/evaluation-audit.md) · [手入力の検証記録](docs/knowledge-manual-verification.md)
+
+| 用途 | 起動と確認 |
+| --- | --- |
+| 公開サンプル | 上記の `npm run dev` と `?sample`。個人データは不要 |
+| ローカル検証 | `npm run dev` でTypeScript APIを起動。個人用はリポジトリ外に調査資料を用意し、クエリなしで開く。手入力・承認・模擬解析を試せる。APIの変更はメモリ上だけに残る |
+| Firestore検証 | Java と Git 管理外の `.local/emulators/cloud-firestore-emulator-v1.19.8.jar` を用意し、別ターミナルで `npm run emulator` を起動して、`npm run import:master` の後に `npm run dev:firestore` を実行 |
+| 旧環境の復旧 | [Railsの手順](server/README.md)に従って `npm run dev:knowledge` と `npm run dev:legacy` を別々に起動 |
+| 本人用Cloud Run | `npm run build:cloud` で配布物を生成し、`cloud/Dockerfile` から起動。本人認証と配信設定は[移行手順の段階6](docs/migration.md)を参照。現行配信は手持ち同期に対応。攻略情報タブは未配信 |
+
 - `npm test` で編成の探索や保存処理をテストします。
 - `npm run build` で型チェックとビルドを実行します。
 
@@ -29,7 +39,7 @@ npm run dev
 <details>
 <summary>クラウド版のテストと設定</summary>
 
-`npm ci --prefix cloud` の後に `npm run test:cloud` を実行すると、配布ファイルと認証処理を検証できます。Cloud Run での起動には `GOOGLE_CLOUD_PROJECT`、`OWNER_EMAIL`、`IAP_AUDIENCE` を設定します。ローカルのサンプルには不要です。
+`npm ci --prefix cloud` の後に `npm run test:cloud` を実行すると、配布ファイルと認証処理を検証できます。Cloud Run での起動には `GOOGLE_CLOUD_PROJECT`、`OWNER_EMAIL`、`IAP_AUDIENCE` を設定します。個人用配信では `PRIVATE_VERSION` と `PRIVATE_SHA256` も設定します。ローカルのサンプルには不要です。
 
 </details>
 
