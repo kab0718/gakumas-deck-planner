@@ -26,9 +26,17 @@ const MAPPED_ACTIONS = {
   "p_trigger-customize_produce_card": "customize",
   "p_trigger-start_shop": "shop",
   "p_trigger-buy_shop_item_produce_card": "buy",
+  "p_trigger-end_lesson-lesson_sp": "sp_end",
+  "p_trigger-end_lesson-lesson_vocal_sp": "sp_vo",
+  "p_trigger-end_lesson-lesson_dance_sp": "sp_da",
+  "p_trigger-end_lesson-lesson_visual_sp": "sp_vi",
 };
 
-const ACTION_LABELS = { start: "開始時", event: "イベント", ...actions };
+const ACTION_LABELS = {
+  start: "開始時", event: "イベント", sp_end: "SP終了",
+  sp_vo: "Vo SP終了", sp_da: "Da SP終了", sp_vi: "Vi SP終了",
+  ...actions,
+};
 
 // Curated major support cards: recent-hif probe cards + representative H.I.F strategy cards
 // spanning SP rate, SP gain, Lesson Bonus, Assist/stamina, 20-card SP, plan-synergy card acquisition,
@@ -184,7 +192,9 @@ function humanKind(kind, val) {
 function isEvaluatedNormalPart(part) {
   if (part.min !== part.max || part.min < 0) return false;
   if (part.phase === "ProduceStart" && part.when === "p_trigger-produce_start-no_description" &&
-      ["LessonSpChangeRatePermilAddition", ...TYPES.map(t => `Lesson${t}SpChangeRatePermilAddition`)].includes(part.kind)) {
+      ["LessonSpChangeRatePermilAddition",
+        ...TYPES.map(t => `Lesson${t}SpChangeRatePermilAddition`),
+        ...TYPES.map(t => `${t}GrowthRateAddition`)].includes(part.kind)) {
     return true;
   }
   return TYPES.some(t => part.kind === `${t}Addition` && part.when === `p_trigger-end_lesson-lesson_${t.toLowerCase()}_sp`);
@@ -193,14 +203,17 @@ function isEvaluatedNormalPart(part) {
 function isEvaluatedScenarioSlot(skill) {
   const parts = skill.parts;
   const action = MAPPED_ACTIONS[parts[0]?.when];
-  if (!action || skill.scope !== "Unknown" || skill.split !== "Unknown" || skill.countRaw <= 0) return false;
+  if (!action || skill.scope !== "Unknown" || skill.split !== "Unknown" || skill.countRaw < 0) return false;
   if (!parts.every(p => p.when === parts[0].when && p.rateRaw === 0)) return false;
+  const spStamina = action === "sp_end" || action === "sp_vo" || action === "sp_da" || action === "sp_vi";
   return parts.some(p => p.min === p.max && p.min > 0 &&
-    ["VocalAddition", "DanceAddition", "VisualAddition", "MaxStaminaAddition", "StaminaRecoverFix"].includes(p.kind));
+    (spStamina
+      ? ["MaxStaminaAddition", "StaminaRecoverFix"].includes(p.kind)
+      : ["VocalAddition", "DanceAddition", "VisualAddition", "MaxStaminaAddition", "StaminaRecoverFix"].includes(p.kind)));
 }
 
-function formatAxisValue(val, idx) {
-  return idx === 1 ? `${val / 10}%` : String(val);
+function formatAxisValue(val, axis) {
+  return axis === "SP補正" || axis === "レッスンボーナス" ? `${val / 10}%` : String(val);
 }
 
 function formatNum(n) {
@@ -213,12 +226,12 @@ function deckReasons(deck, first) {
     const before = deck.before[i], after = deck.after[i];
     if (before === after) return [];
     const tag = before >= targets[i] ? "（加点なし）" : after >= targets[i] ? "（目標達成）" : "";
-    return [`${axis} ${formatAxisValue(before, i)}→${formatAxisValue(after, i)}${tag}`];
+    return [`${axis} ${formatAxisValue(before, axis)}→${formatAxisValue(after, axis)}${tag}`];
   });
   const gains = axes.flatMap((axis, i) => deck.after[i] > first.after[i]
-    ? [`${axis}+${formatAxisValue(deck.after[i] - first.after[i], i)}`] : []);
+    ? [`${axis}+${formatAxisValue(deck.after[i] - first.after[i], axis)}`] : []);
   const lost = axes.flatMap((axis, i) => first.after[i] > deck.after[i]
-    ? [`${axis}-${formatAxisValue(first.after[i] - deck.after[i], i)}`] : []);
+    ? [`${axis}-${formatAxisValue(first.after[i] - deck.after[i], axis)}`] : []);
   return {
     helperEffect: changes.join(" / ") || "このLvでは対象項目の加算なし",
     vsFirst: [...gains, ...lost].join("、") || "1位と数値同一",
@@ -259,9 +272,9 @@ export function runAudit(root) {
     const pCard = cardFor(rawCard.id);
     const hasNormal = pCard.changes.some(r => r[2].some(Boolean));
     if (!hasNormal) coverage.normalZeroCards++;
-    const hasScenarioDefault = hasNormal || pCard.modifiers.some(m => m[2] === "start" && m[3] > 0 && m[4].some(Boolean));
+    const hasScenarioDefault = hasNormal || pCard.modifiers.some(m => m[2] === "start" && m[3] !== 0 && m[4].some(Boolean));
     if (!hasScenarioDefault) coverage.scenarioDefaultZeroCards++;
-    const hasScenarioAudit = hasNormal || pCard.modifiers.some(m => m[3] > 0 && m[4].some(Boolean));
+    const hasScenarioAudit = hasNormal || pCard.modifiers.some(m => m[3] !== 0 && m[4].some(Boolean));
     if (!hasScenarioAudit) coverage.scenarioAuditZeroCards++;
 
     const latestSlots = new Map();
@@ -308,11 +321,11 @@ export function runAudit(root) {
     const st63 = idolStats(idol, 6, 3);
     const spTrain = idol.training.map(([lv, , v]) => ({
       stage: lv,
-      spPermil: v[idol.main * 2 + 1],
+      spPermil: v[idol.main * 3 + 1],
     })).filter(x => x.spPermil);
     const spAwake = idol.awakening.map(([lv, , v]) => ({
       stage: lv,
-      spPermil: v[idol.main * 2 + 1],
+      spPermil: v[idol.main * 3 + 1],
     })).filter(x => x.spPermil);
     return {
       id,
@@ -375,7 +388,8 @@ export function runAudit(root) {
         for (const h of history) {
           const hSk = effectsRaw.skills[h.key];
           if (!isEvaluatedScenarioSlot(hSk)) continue;
-          const text = hSk.parts.map(p => humanKind(p.kind, p.min)).join("・") + (hSk.countRaw > 1 ? ` (上限${hSk.countRaw}回)` : "");
+          const text = hSk.parts.map(p => humanKind(p.kind, p.min)).join("・") +
+            (hSk.countRaw === 0 ? " (上限なし仮定)" : hSk.countRaw > 1 ? ` (上限${hSk.countRaw}回)` : "");
           if (text !== prev) {
             thresholds.push(`Lv${h.lv}: ${text}`);
             prev = text;
@@ -562,13 +576,13 @@ export function runAudit(root) {
     meta: {
       revision: supportRaw.meta.revision,
       dataDate: supportRaw.meta.date,
-      logicVersion: "hif-0.6.1",
+      logicVersion: "hif-0.6.2",
       auditScenario: HIF_AUDIT_SCENARIO,
     },
     scoringSpec: {
       normal: {
-        axes: ["SP終了時", "SP補正"],
-        targets: [68, 800],
+        axes: ["SP終了時", "SP補正", "レッスンボーナス"],
+        targets: [68, 800, 300],
         weights_v06: { qualifier_stable: scoring("qualifier_stable").weights, final_high: scoring("final_high").weights },
         weights_legacy: { qualifier_stable: scoring("qualifier_stable", undefined, true).weights, final_high: scoring("final_high", undefined, true).weights },
       },
@@ -605,7 +619,7 @@ function renderComparisonTable(label, pair) {
       const helperStr = `${d.helper.name}(Lv${d.helper.level})`;
       const scoreStr = `${formatNum(d.total)}点 (${d.rank === 1 ? "±0" : formatNum(d.gap)})`;
       const bd = d.axes.map((ax, i) =>
-        `${ax}: ${formatAxisValue(d.before[i], i)}→${formatAxisValue(d.after[i], i)}/${formatAxisValue(d.targets[i], i)} (${formatNum(d.points[i])}/${d.weights[i]})`
+        `${ax}: ${formatAxisValue(d.before[i], ax)}→${formatAxisValue(d.after[i], ax)}/${formatAxisValue(d.targets[i], ax)} (${formatNum(d.points[i])}/${d.weights[i]})`
       ).join("<br>");
       const reason = `${d.reasons.helperEffect}${d.rank > 1 ? `<br>1位比: ${d.reasons.vsFirst}` : ""}`;
       lines.push(`| ${d.rank}位 | ${ownStr} | ${helperStr} | ${scoreStr} | ${bd} | ${reason} |`);
@@ -654,8 +668,8 @@ export function renderMarkdown(report) {
     "",
     "| モード | 評価項目（軸） | 目標上限 | 選抜安定 配点 | 本戦高評価 配点 | 採点対象とする効果・発動条件 |",
     "| --- | --- | --- | --- | --- | --- |",
-    `| 通常時（SPのみ） | ${scoringSpec.normal.axes.join(" / ")} | ${scoringSpec.normal.targets[0]} / ${scoringSpec.normal.targets[1] / 10}% | ${scoringSpec.normal.weights_v06.qualifier_stable.join(" / ")}（計12点） | ${scoringSpec.normal.weights_v06.final_high.join(" / ")}（計14点） | Pアイドル特訓・才能開花＋サポカの**主力1属性のみ**のSP発生率（ProduceStart）とSP終了時上昇（1回分） |`,
-    `| 条件付き試算（行動・体力を含む） | ${scoringSpec.scenario.axes.join(" / ")} | ${scoringSpec.scenario.targets[0]} / ${scoringSpec.scenario.targets[1] / 10}% / ${scoringSpec.scenario.targets[2]} | ${scoringSpec.scenario.weights_v06.qualifier_stable.join(" / ")}（計19点） | ${scoringSpec.scenario.weights_v06.final_high.join(" / ")}（計17点） | 上記（サポカのSP終了時上昇は${meta.auditScenario.spLessons ?? 1}回分を合算）＋ \`countRaw > 0\` かつ \`rateRaw = 0\` の開始時・8行動（試験/アイテム/ドリンク/削除/変更/カスタム/相談/購入）＋選択肢なしイベントの主力加算・最大体力・体力回復 |`,
+    `| 通常時（SPのみ） | ${scoringSpec.normal.axes.join(" / ")} | ${scoringSpec.normal.targets[0]} / ${scoringSpec.normal.targets[1] / 10}% / ${scoringSpec.normal.targets[2] / 10}% | ${scoringSpec.normal.weights_v06.qualifier_stable.join(" / ")}（計15点） | ${scoringSpec.normal.weights_v06.final_high.join(" / ")}（計20点） | Pアイドル特訓・才能開花（3凸成長率差含む）＋サポカの**主力1属性のみ**のSP発生率・SP終了時上昇・レッスンボーナス |`,
+    `| 条件付き試算（行動・体力を含む） | ${scoringSpec.scenario.axes.join(" / ")} | ${scoringSpec.scenario.targets[0]} / ${scoringSpec.scenario.targets[1] / 10}% / ${scoringSpec.scenario.targets[2]} | ${scoringSpec.scenario.weights_v06.qualifier_stable.join(" / ")}（計19点） | ${scoringSpec.scenario.weights_v06.final_high.join(" / ")}（計17点） | 上記（サポカのSP終了時上昇・レッスンボーナス換算に${meta.auditScenario.spLessons ?? 1}回分を適用）＋ \`countRaw >= 0\`（0は無制限仮定）かつ \`rateRaw = 0\` の開始時・8行動・SP終了時体力回復＋選択肢なしイベントの主力加算・最大体力・体力回復 |`,
     "",
     `- 今回の条件付き試算の前提（ゲーム内未確認の仮定）: 主力加算目標 \`+${meta.auditScenario.gainTarget}\`、体力支援目標 \`+${meta.auditScenario.staminaTarget}\`、想定SP \`${meta.auditScenario.spLessons ?? 1}回\`、イベントあり、試験終了3・Pアイテム獲得4・ドリンク獲得4・カード削除2・カード変更1・カスタマイズ2・相談開始2・カード購入2。`,
     "- 必要Lvルール: サポカ効果は同一効果枠ごとに「指定Lv以下で最後に解放された行」のみ採用。Pアイドルの特訓・才能開花も同様に段階ごとに同一枠を置換。",

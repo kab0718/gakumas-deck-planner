@@ -42,7 +42,7 @@ export function ScenarioPanel({ value, change }: {
         spLessons: Number(data.get("spLessons")), events: data.has("events"), counts });
       setEditing(false);
     }}>
-      <p>主力のSP終了時上昇に想定SP回数を掛け、開始時の加算と指定した行動の効果を足します。体力支援は最大体力増加と回復量の合計です。目標値と回数は試算用の仮定です。</p>
+      <p>主力のSP終了時上昇・SP回復・レッスンボーナス（1SP基礎150仮定）に想定SP回数を掛け、開始時の加算と指定した行動の効果を足します。体力支援は最大体力増加と回復量の合計です。目標値と回数は試算用の仮定です。</p>
       <div className="counts">
         <label>主力加算の目標<input name="gain" required type="number" min={1} max={2000} defaultValue={scenario.gainTarget}/></label>
         <label>体力支援の目標<input name="stamina" required type="number" min={1} max={100} defaultValue={scenario.staminaTarget}/></label>
@@ -54,7 +54,7 @@ export function ScenarioPanel({ value, change }: {
           min={0} max={key === "audition" ? 3 : 10}/></label>)}</div>
       <label className="event-option"><input type="checkbox" name="events" defaultChecked={scenario.events}/>
         解放済みの選択肢なしイベントを各1回と仮定</label>
-      <small>効果の回数上限を適用。回数の意味が不明な効果や本戦での再発動は加算しません。</small>
+      <small>効果の回数上限を適用（調査表で回数0の対応済み行動は回数無制限と仮定・実機未照合）。未対応の条件や本戦での再発動は加算しません。</small>
       <button className="primary">この条件で試算</button>
     </form>}
   </section>;

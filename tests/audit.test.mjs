@@ -41,14 +41,14 @@ test("H.I.F編成評価棚卸しスクリプトが実データで目標比較と
   assert.equal(report.idolAudit.length, 7);
   assert.equal(report.cardAudit.length, FEATURED_CARD_IDS.length);
   assert.equal(report.comparisons.length, 3);
-  assert.ok(report.coverage.staminaEvaluatedCards < report.coverage.staminaUnevaluatedCards);
-  assert.ok(report.coverage.unevaluatedSlotCounts.lesson_bonus > 0);
-  assert.ok(report.coverage.mappedActionZeroCountSlots > 0);
+  assert.ok(report.coverage.staminaEvaluatedCards > report.coverage.staminaUnevaluatedCards);
+  assert.equal(report.coverage.unevaluatedSlotCounts.lesson_bonus ?? 0, 0);
+  assert.equal(report.coverage.mappedActionZeroCountSlots, 0);
   for (const comp of report.comparisons) {
-    assert.equal(comp.awake2vs3Identical, true);
     assert.equal(comp.fullNormal.qualifier_stable.top.length, 3);
     assert.equal(comp.fullScenario.final_high.top.length, 3);
   }
+  assert.ok(report.comparisons.some(comp => !comp.awake2vs3Identical));
   const md = renderMarkdown(report);
   assert.ok(md.includes("## 1. 現行の採点対象・必要Lv・発動条件・配点"));
   assert.ok(md.includes("## 5. 同一手持ち・育成条件での「選抜安定」vs「本戦高評価」比較"));
@@ -57,7 +57,7 @@ test("H.I.F編成評価棚卸しスクリプトが実データで目標比較と
 
 test("監査結果に現在のSP回数と旧版を上書きしない出力先を記載する", { skip: !hasResearch }, () => {
   const md = renderMarkdown(runAudit(root));
-  assert.match(md, /SP終了時上昇は4回分を合算/);
+  assert.match(md, /SP終了時上昇・レッスンボーナス換算に4回分を適用/);
   assert.match(md, /eval-audit-p0\.md/);
   assert.doesNotMatch(md, /1回分しか計上されない|eval-audit-issue-1\.md/);
 });

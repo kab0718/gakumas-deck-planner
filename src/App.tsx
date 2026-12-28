@@ -188,7 +188,7 @@ export function App() {
               <legend>H.I.Fの目標</legend>
               <div className="toggle">{(Object.keys(goals) as Goal[]).map(goal =>
                 <button key={goal} aria-pressed={s.goal === goal} onClick={() => select({ goal })}>{goals[goal]}</button>)}</div>
-              <small>{s.scenario ? (s.goal === "qualifier_stable" ? "主力6点・SP6点・体力7点で比較" : "主力9点・SP5点・体力3点で比較") : personal ? (s.goal === "qualifier_stable" ? "SP補正とSP終了時の上昇量を同じ比重で比較" : "SP終了時の上昇量を重視") : s.goal === "qualifier_stable" ? "SPレッスンと体力維持を重視" : "パラメータとH.I.F固有効果を重視"}</small>
+              <small>{s.scenario ? (s.goal === "qualifier_stable" ? "主力6点・SP6点・体力7点で比較" : "主力9点・SP5点・体力3点で比較") : personal ? (s.goal === "qualifier_stable" ? "SP終了時6点・SP補正6点・レッスンボーナス3点で比較" : "SP終了時9点・SP補正5点・レッスンボーナス6点で比較") : s.goal === "qualifier_stable" ? "SPレッスンと体力維持を重視" : "パラメータとH.I.F固有効果を重視"}</small>
             </fieldset>
             <fieldset>
               <legend>Pアイドル</legend>

@@ -1,6 +1,6 @@
 import { cardFor, catalog, eligible, forIdol, personal, idolFor, inRange, version, type Change } from "./catalog.ts";
 import { deckClaims, correction } from "./knowledge.ts";
-import { extraEffects, scoring, spMultiplier, validScenario } from "./scenario.ts";
+import { extraEffects, growthGain, scoring, spMultiplier, validScenario } from "./scenario.ts";
 import { bestTeams, rawUtility, scoreDifference } from "./partial.ts";
 import type { Input } from "./profile.ts";
 
@@ -19,24 +19,36 @@ function sum(rows: Change[], targets: number[]) {
   return targets.map((_, i) => rows.reduce((total, row) => total + (row[2][i] ?? 0), 0));
 }
 
+function project(input: Input, rawRows: Change[]) {
+  if (input.scenario) {
+    const spCount = spMultiplier(input.scenario);
+    const rows: Change[] = [];
+    for (const [lv, slot, vec] of rawRows) {
+      if (vec[0]) rows.push([lv, "SP終了×" + spCount, [vec[0] * spCount, 0]]);
+      if (vec[1]) rows.push([lv, slot, [0, vec[1]]]);
+      if (vec[2]) {
+        const gain = growthGain(vec[2], spCount);
+        if (gain) rows.push([lv, "レッスンボーナス×" + spCount, [gain, 0]]);
+      }
+    }
+    return rows;
+  }
+  if (input.legacy && personal) {
+    return rawRows
+      .map(([lv, slot, vec]): Change => [lv, slot, vec.slice(0, 2)])
+      .filter(row => row[2].some(Boolean));
+  }
+  return rawRows;
+}
+
 function evaluate(input: Input, rows: Change[], level: number) {
-  return forIdol(active(rows, level), input.idolId).filter(row => row[2].some(Boolean));
+  return project(input, forIdol(active(rows, level), input.idolId).filter(row => row[2].some(Boolean)));
 }
 
 function support(input: Input, id: string, level: number) {
   const card = cardFor(id);
-  const rawRows = evaluate(input,card.changes,level);
-  const rows: Change[] = [];
-  if (input.scenario) {
-    const spCount = spMultiplier(input.scenario);
-    for (const [lv, slot, vec] of rawRows) {
-      if (vec[0]) rows.push([lv, "SP終了×" + spCount, [vec[0] * spCount, 0]]);
-      if (vec[1]) rows.push([lv, slot, [0, vec[1]]]);
-    }
-    rows.push(...extraEffects(card.modifiers,level,idolFor(input.idolId).main!,input.scenario));
-  } else {
-    rows.push(...rawRows);
-  }
+  const rows = evaluate(input, card.changes, level);
+  if (input.scenario) rows.push(...extraEffects(card.modifiers,level,idolFor(input.idolId).main!,input.scenario));
   return rows;
 }
 
@@ -73,7 +85,7 @@ function score(input: Input, ids: string[], helper: string) {
     align, raw,
     unevaluated: personal ? [input.scenario ? "回数・条件が不明な効果" : "体力・イベント・条件付き効果","プラン相性","H.I.F固有"] : [],
     masterVersion: version, knowledgeVersion: input.knowledge?.version ?? 0,
-    logicVersion: !input.legacy ? "hif-0.6.1" : input.scenario ? "scenario-1" : personal ? "sp-probe-1" : "synthetic-1",
+    logicVersion: !input.legacy ? "hif-0.6.2" : input.scenario ? "scenario-1" : personal ? "sp-probe-1" : "synthetic-1",
   };
 }
 export type Deck = ReturnType<typeof score>;
