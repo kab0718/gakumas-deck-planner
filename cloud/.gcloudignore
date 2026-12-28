@@ -20,3 +20,4 @@ shared/src/*
 !shared/backend/knowledge.ts
 !shared/backend/repository.ts
 !shared/src/conditions.ts
+!tasks.mjs

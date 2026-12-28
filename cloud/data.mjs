@@ -1,3 +1,4 @@
+import {taskDispatcher} from "./tasks.mjs";
 import {Firestore} from "@google-cloud/firestore";
 import {GoogleAuth} from "google-auth-library";
 import {createHash} from "node:crypto";
@@ -19,7 +20,7 @@ function createDatabase(){
 
 export function createApi(db=createDatabase(),auth=new GoogleAuth({
   scopes:["https://www.googleapis.com/auth/devstorage.read_only"]}),
-  revision=process.env.PRIVATE_VERSION,sha=process.env.PRIVATE_SHA256) {
+  revision=process.env.PRIVATE_VERSION,sha=process.env.PRIVATE_SHA256,dispatch=taskDispatcher(),extractor) {
   if ((revision || sha) && (!/^[a-f0-9]{40}$/.test(revision) || !/^[a-f0-9]{64}$/.test(sha)))
     throw Error("Invalid private master configuration");
   function services(meta,cards,idols,seed=[]) {
@@ -27,7 +28,10 @@ export function createApi(db=createDatabase(),auth=new GoogleAuth({
     const sync=createSync([master],db,meta.version===version ? "cloud":"personal",
       headers=>headers.get("X-Planner")==="sync");
     const collection="knowledge";
-    const knowledge=createKnowledge([master],repository(db,collection,seed),undefined,undefined,true);
+    // A fixture recommendation must never enter a personal approval queue.
+    const disabled={budget:0,cost:0,extract:async()=>({errorKind:"ai_disabled"})};
+    const analysis=extractor ?? (meta.version===version ? undefined : disabled);
+    const knowledge=createKnowledge([master],repository(db,collection,seed),undefined,analysis,true,dispatch);
     async function currentEdition() {
       const ref=db.collection(collection).doc(meta.version);
       const edition=await db.runTransaction(async tx=>{
@@ -71,7 +75,7 @@ export function createApi(db=createDatabase(),auth=new GoogleAuth({
     const selected=await load();
     return {...selected.meta,edition:(await selected.currentEdition()).id};
   }
-  return async (req,res)=>{
+  const handle=async (req,res)=>{
     const path=req.url.split("?")[0];
     const knowledge=path==="/api/knowledge" || path.startsWith("/api/knowledge/");
     if (path==="/api/sync" || knowledge || path==="/api/edition/current") {
@@ -119,4 +123,10 @@ export function createApi(db=createDatabase(),auth=new GoogleAuth({
       default:return res.writeHead(404).end();
     }
   };
+  return Object.assign(handle,{async processTask(task) {
+    const selected=task.master===version ? await load() :
+      revision && task.master===revision ? await loadPersonal() : undefined;
+    if (!selected) throw Error("Unknown task master");
+    await selected.knowledge.processTask(task);
+  }});
 }

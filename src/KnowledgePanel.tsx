@@ -19,7 +19,7 @@ type RunResult = {
 };
 type RunItem = {
   id: number; status: "queued" | "running" | "completed" | "partial" | "failed";
-  extractor: string; modelVersion: string; promptVersion: string; force: boolean;
+  retryable?:number[]; extractor: string; modelVersion: string; promptVersion: string; force: boolean;
   sourceIds: number[]; results: RunResult[];
   usage: { apiCalls?: number; inputTokens?: number; outputTokens?: number; estimatedYen?: number };
   createdAt: string; finishedAt?: string; stalled?: boolean;
@@ -59,8 +59,8 @@ const errorKindLabel: Record<string, string> = {
   billing_unknown: "課金結果不明",
 };
 
-async function request(route = "", body?: object) {
-  const response = await fetch(path + route + "?master=" + encodeURIComponent(version), {
+async function request(route = "", body?: object, lookup="") {
+  const response = await fetch(path + route + "?master=" + encodeURIComponent(version)+(lookup ? "&run="+encodeURIComponent(lookup):""), {
     method: body ? "POST" : "GET",
     headers: { ...(cloud ? { "X-Planner": "knowledge" } : { "X-Gakumas": "local" }), "Content-Type": "application/json" },
     body: body ? JSON.stringify(body) : undefined,
@@ -94,6 +94,7 @@ function Citation({ rule }: { rule: Rule }) {
 }
 
 export function KnowledgePanel({ current, selection, apply }: Props) {
+  const [lookup,setLookup]=useState("");
   const [data, setData] = useState<State>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -103,6 +104,7 @@ export function KnowledgePanel({ current, selection, apply }: Props) {
   const [partnerId, setPartnerId] = useState("");
   const [partnerSlot, setPartnerSlot] = useState<"owned" | "helper">("owned");
   const [message, setMessage] = useState("");
+  const [removeId,setRemoveId]=useState("");
   const [selectedSources, setSelectedSources] = useState<number[]>([]);
   const [forceRun, setForceRun] = useState(false);
   const requestId = useRef(crypto.randomUUID());
@@ -115,14 +117,16 @@ export function KnowledgePanel({ current, selection, apply }: Props) {
   const sources = data?.sources ?? [];
   const runs = data?.runs ?? [];
   const extractor = data?.extractor;
+  const canRun=!cloud || extractor?.mode==="tasks";
   const maxPerRun = extractor?.maxSourcesPerRun ?? 5;
   const activeSelected = selectedSources.filter(id => sources.some(s => s.id === id));
   const pendingDrafts = (data?.updates ?? []).filter(item => item.status === "pending");
 
   async function refresh() {
-    const state: State = await request();
+    const state: State = await request("",undefined,lookup);
     if (!validKnowledge(state)) throw Error("マスター版と攻略情報が一致しません。");
     setData(state);
+    if (lookup) setMessage(state.runs?.some(r=>String(r.id)===lookup) ? "受付 #"+lookup+" を更新履歴に表示しました。" : "該当する受付IDがありません。");
   }
 
   async function run(fn: () => Promise<void>) {
@@ -164,7 +168,7 @@ export function KnowledgePanel({ current, selection, apply }: Props) {
     <div className="heading"><h1>攻略情報</h1><button disabled={busy} onClick={() => run(refresh)}>状態を確認</button></div>
     <p>
       端末で適用中　{current ? "v" + current.version + " ・ " + current.rules.length + "件" : "補正なし"}
-      　／　{cloud ? "手入力のみ（外部AI無効）" : extractor?.aiEnabled
+      　／　{!canRun ? "手入力のみ（外部AI無効）" : extractor?.aiEnabled
         ? `Gemini API有効（${extractor.modelVersion} ・ 上限 ¥${extractor.maxCostYen} ・ 1回${maxPerRun}件まで）`
         : `外部AI無効（オフライン検証 ・ 上限0円 ・ 1回${maxPerRun}件まで）`}
     </p>
@@ -173,8 +177,8 @@ export function KnowledgePanel({ current, selection, apply }: Props) {
 
     <section className="sheet sources-sheet">
       <div className="heading">
-        <h2>情報源{!cloud && "と一括更新"} <small>{sources.length}件登録</small></h2>
-        {!cloud && <div className="inline-actions">
+        <h2>情報源{canRun && "と一括更新"} <small>{sources.length}件登録</small></h2>
+        {canRun && <div className="inline-actions">
           <label className="inline-check"><input type="checkbox" checked={forceRun} onChange={e => {
             setForceRun(e.target.checked);
             runRequestId.current = crypto.randomUUID();
@@ -235,7 +239,7 @@ export function KnowledgePanel({ current, selection, apply }: Props) {
           const checked = activeSelected.includes(src.id);
           return <div className={"source-row" + (checked ? " checked" : "")} key={src.id}>
             <label className="source-pick">
-              {!cloud && <input type="checkbox" checked={checked}
+              {canRun && <input type="checkbox" checked={checked}
                 disabled={!checked && activeSelected.length >= maxPerRun}
                 onChange={() => toggleSource(src.id)}/>}
               <span>
@@ -326,15 +330,29 @@ export function KnowledgePanel({ current, selection, apply }: Props) {
           <button className="primary" disabled={busy || !data}>下書きを検査</button>
         </form>
 
+        {cloud && canRun && <form className="sheet" onSubmit={e=>{e.preventDefault();void run(refresh);}}>
+          <label>受付ID（バッチ番号）<input type="number" min="1" required value={lookup} onChange={e=>setLookup(e.target.value)}/></label>
+          <button disabled={busy}>進捗を照会</button>
+        </form>}
         {!!runs.length && <section className="sheet">
           <h2>更新履歴</h2>
           {runs.map(item => {
-            const failedCount = item.results.filter(r => r.status === "failed" && r.errorKind !== "billing_unknown" && sources.some(s => s.id === r.sourceId)).length;
+            const eligible=item.retryable ?? item.results.filter(r=>r.status==="failed" && r.errorKind!=="billing_unknown" && sources.some(s=>s.id===r.sourceId)).map(r=>r.sourceId);
+            const failedCount=eligible.length;
+            const retrySources=async (sourceIds:number[])=>{
+              const next: State = await request("/runs/" + item.id + "/retry_failed", { requestKey: crypto.randomUUID(),sourceIds });
+              if (!validKnowledge(next)) throw Error("取得したデータを検証できませんでした。");
+              setData(next);
+              setMessage(`失敗した${sourceIds.length}件の再試行を受け付けました。`);
+            };
             return <div className="observation" key={item.id}>
               <small>バッチ #{item.id} ・ {item.stalled ? "中断" : runStatusLabel[item.status]} ・ {item.sourceIds.length}件 ・ {date(item.createdAt)}</small>
               <small>{item.extractor}（{item.modelVersion} / {item.promptVersion}） ・ API呼出 {item.usage.apiCalls ?? 0}回 ・ 見積 ¥{item.usage.estimatedYen ?? 0}</small>
+              {item.sourceIds.filter(id=>!item.results.some(r=>r.sourceId===id)).map(id=>
+                <small key={id}>{sources.find(s=>s.id===id)?.title ?? "削除済みの情報源"} ・ 処理待ち</small>)}
               {item.results.map((r, i) => <div className="run-detail" key={i}>
                 <span>{r.title}</span>
+                {cloud && eligible.includes(r.sourceId) && <button disabled={busy} onClick={()=>run(()=>retrySources([r.sourceId]))}>この情報源を再試行</button>}
                 <small>{r.status === "pending" ? "承認待ち作成" : r.status === "unchanged" ? "変更なし（スキップ）" : `失敗（${errorKindLabel[r.errorKind ?? ""] ?? r.errorKind ?? "エラー"}）`}{r.problem ? ` — ${r.problem}` : ""}</small>
               </div>)}
               {item.stalled && <button disabled={busy} onClick={() => run(async () => {
@@ -343,12 +361,8 @@ export function KnowledgePanel({ current, selection, apply }: Props) {
                 setData(next);
                 setMessage(`バッチ #${item.id} の未処理分を再開しました。`);
               })}>中断分を再開</button>}
-              {failedCount > 0 && <button disabled={busy} onClick={() => run(async () => {
-                const next: State = await request("/runs/" + item.id + "/retry_failed", { requestKey: crypto.randomUUID() });
-                if (!validKnowledge(next)) throw Error("取得したデータを検証できませんでした。");
-                setData(next);
-                setMessage(`失敗した${failedCount}件の再試行を受け付けました。`);
-              })}>失敗分のみ再試行（{failedCount}件）</button>}
+              {!["queued","running"].includes(item.status) && failedCount > (cloud ? 1 : 0) &&
+                <button disabled={busy} onClick={()=>run(()=>retrySources(eligible))}>失敗分のみ再試行（{failedCount}件）</button>}
             </div>;
           })}
         </section>}
@@ -367,6 +381,7 @@ export function KnowledgePanel({ current, selection, apply }: Props) {
             const previous = data.rules.find(r => r.sourceId === item.rule.sourceId);
             return <div className="observation" key={item.id}>
               <small>受付 #{item.id}{item.runId ? `（バッチ #${item.runId}）` : ""} ・ {date(item.checkedAt)}</small>
+              {!previous && item.status==="pending" && <p>追加候補</p>}
               {previous && <><p>この出典の登録内容を置き換えます。</p><Citation rule={previous}/><b>変更後</b></>}
               <Citation rule={item.rule}/>
               {item.status === "queued" ? <p>検査待ち</p> : item.status === "failed" ?
@@ -401,7 +416,10 @@ export function KnowledgePanel({ current, selection, apply }: Props) {
           {!(data ?? current)?.rules.length && <p>攻略補正なしで比較できます。</p>}
           {(data ?? current)?.rules.map(r => <div className="observation" key={r.sourceId}>
             <Citation rule={r}/>
-            {data && <button disabled={busy} onClick={() => publish("/remove", { sourceId: r.sourceId })}>適用から外す</button>}
+            {data && (cloud && removeId!==r.sourceId ?
+              <button disabled={busy} onClick={()=>setRemoveId(r.sourceId)}>削除候補にする</button> :
+              <div>{cloud && <button disabled={busy} onClick={()=>setRemoveId("")}>削除を取り消す</button>}
+                <button disabled={busy} onClick={() => {setRemoveId("");publish("/remove", { sourceId: r.sourceId });}}>適用から外す</button></div>)}
           </div>)}
           {!!data?.otherMasters?.length && !data.rules.length && <div className="observation">
             <small>他マスター版の承認済みメモを再検査して引き継ぎ下書きを作成できます（互換性のないカードは保留されます）。</small>

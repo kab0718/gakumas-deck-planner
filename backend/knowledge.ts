@@ -6,9 +6,10 @@ type Source = { id:number; url:string; title:string; goal:Rule["goal"]; kind:str
   lastCheckedAt?:string; lastAppliedAt?:string; fingerprint?:string; errorKind?:string; error?:string };
 type Draft = { id:number; requestKey:string; rule:Memo & {sourceId?:string}; status:string; checkedAt:string;
   problem?:string; errorKind?:string; sourceRecordId?:number; runId?:number };
-type Outcome = { sourceId:number; title:string; url:string; status:string; updateIds:number[];
+type Outcome = { goal?:Rule["goal"]; sourceId:number; title:string; url:string; status:string; updateIds:number[];
   errorKind?:string; problem?:string; skipped?:boolean };
-type Run = { id:number; requestKey:string; sourceIds:number[]; status:string; force:boolean; results:Outcome[];
+type Dispatch = (task:{master:string;id:number;requestKey:string;attempt:number})=>Promise<void>;
+type Run = { claim?:{sourceId:number;started:string}; attempt?:number; dispatchedAt?:string; retryOf?:number; id:number; requestKey:string; sourceIds:number[]; status:string; force:boolean; results:Outcome[];
   createdAt:string; finishedAt?:string; extractor:string; modelVersion:string; promptVersion:string;
   usage:{apiCalls:number; estimatedYen:number} };
 type Edition = { id:number; created_at:string; rules:Rule[] };
@@ -133,7 +134,7 @@ function publicItem<T extends {requestKey:string}>({requestKey:_,...rest}:T) { r
 export function createApi(masters:Master[], repo:Repository=memory(),
     enqueue:(task:()=>Promise<void>)=>void=task=>queueMicrotask(()=>{
       void task().catch(()=>console.error("試験用ジョブを完了できません。受付IDで状態を確認してください。"));
-    }), extractor:Extractor=fixture, manualOnly=false) {
+    }), extractor:Extractor=fixture, cloud=false, dispatch?:Dispatch) {
   // Local single-process transaction queue. Always read fresh state before an approval or job.
   let tail = Promise.resolve();
   const scheduledRuns = new Set<string>();
@@ -161,14 +162,19 @@ export function createApi(masters:Master[], repo:Repository=memory(),
     const runKey=m.revision+":"+id;
     if (scheduledRuns.has(runKey)) return;
     scheduledRuns.add(runKey);
-    enqueue(async()=>{
-      try {
+    enqueue(()=>execute(m,id));
+  }
+
+  async function execute(m:Master,id:number) {
+    const runKey=m.revision+":"+id;
+    try {
         const remaining=await serial(async()=>{
           const data=await repo.load(m.revision);
           const run=data.runs.find(v=>v.id===id);
           if (!run || !["queued","running"].includes(run.status)) return undefined;
           if (run.status!=="running") {
             run.status="running";
+            if (cloud) run.dispatchedAt=now();
             await repo.save(m.revision,data);
           }
           const done=new Set(run.results.map(r=>r.sourceId));
@@ -188,6 +194,21 @@ export function createApi(masters:Master[], repo:Repository=memory(),
               await repo.save(m.revision,data);
               return "skip" as const;
             }
+            if (cloud) {
+              if (run.claim) {
+                if (Date.now()-Date.parse(run.claim.started)<300000) throw new Failure(409);
+                // A process stopped after claiming the source. Never repeat a possibly billed call.
+                run.results.push({sourceId:sid,url:source.url,title:source.title,status:"failed",
+                  errorKind:"billing_unknown",problem:"呼び出しの完了を確認できません。",updateIds:[]});
+                delete run.claim;
+                source.status="failed";
+                source.errorKind="billing_unknown";
+                await repo.save(m.revision,data);
+                return "skip" as const;
+              }
+              run.claim={sourceId:sid,started:now()};
+              await repo.save(m.revision,data);
+            }
             return {...source};
           });
           if (target==="stop") return;
@@ -196,13 +217,15 @@ export function createApi(masters:Master[], repo:Repository=memory(),
           try {
             outcome=await extractor.extract({...target},m);
           } catch { outcome={errorKind:"billing_unknown"}; }
-          await serial(async()=>{
+          const commit=()=>serial(async()=>{
             const data=await repo.load(m.revision);
             const run=data.runs.find(v=>v.id===id);
+            if (cloud && run?.claim?.sourceId!==sid) return;
             if (!run || run.status!=="running" || run.results.some(r=>r.sourceId===sid)) return;
             const source=data.sources.find(s=>s.id===sid);
+            delete run.claim;
             if (extractor.cost>0) run.usage.apiCalls=(run.usage.apiCalls ?? 0)+1;
-            const item:Outcome={sourceId:sid,url:target.url,title:target.title,status:"failed",updateIds:[]};
+            const item:Outcome={sourceId:sid,goal:target.goal,url:target.url,title:target.title,status:"failed",updateIds:[]};
             run.results.push(item);
             if (source) source.lastCheckedAt=now();
             if (outcome.errorKind || !outcome.rule) {
@@ -242,6 +265,11 @@ export function createApi(masters:Master[], repo:Repository=memory(),
             }
             await repo.save(m.revision,data);
           });
+          // Keep the known result across unrelated writes. Never call the extractor twice.
+          for (let attempt=0;;attempt++) {
+            try { await commit(); break; }
+            catch (error) { if (!(error instanceof Failure && error.status===409 && attempt<4)) throw error; }
+          }
         }
         await serial(async()=>{
           const data=await repo.load(m.revision);
@@ -255,7 +283,6 @@ export function createApi(masters:Master[], repo:Repository=memory(),
       } finally {
         scheduledRuns.delete(runKey);
       }
-    });
   }
 
   async function route(method:string,url:URL,b:Record<string,unknown>) {
@@ -270,22 +297,34 @@ export function createApi(masters:Master[], repo:Repository=memory(),
     const revision=url.searchParams.get("master") ?? b.master;
     if (!revision) throw new Failure(422);
     const m=requireItem(masters.find(v=>v.revision===revision));
-    if (manualOnly && /^\/api\/knowledge\/(runs|migrate)(\/|$)/.test(path)) throw new Failure(404);
+    if (cloud && (path.endsWith("/migrate") || (!dispatch && path.startsWith("/api/knowledge/runs"))))
+      throw new Failure(404);
     const data=await repo.load(m.revision);
     const active=data.editions[0];
     const action=path.slice("/api/knowledge".length);
     const jobs:Array<["manual"|"run",number]>=[];
+    const activeRun=(r:Run)=>["queued","running"].includes(r.status);
+    const stalled=(r:Run)=>activeRun(r) && (cloud ?
+      !r.dispatchedAt || Date.now()-Date.parse(r.dispatchedAt)>15*60*1000 :
+      !scheduledRuns.has(m.revision+":"+r.id) && !jobs.some(([k,id])=>k==="run" && id===r.id));
+    function retryable(run:Run) {
+      return run.results.filter(v=>v.status==="failed" &&
+        (cloud ? ["timeout","rate_limit","fetch_error"].includes(v.errorKind ?? "") : v.errorKind!=="billing_unknown") &&
+        data.sources.some(s=>s.id===v.sourceId && (!cloud || s.goal===v.goal)) &&
+        !data.runs.some(r=>r.retryOf===run.id && r.sourceIds.includes(v.sourceId))).map(v=>v.sourceId);
+    }
     async function state() {
+      const visible=data.runs.filter((r,i)=>i<15 || activeRun(r) || String(r.id)===url.searchParams.get("run"));
+      const linked=new Set(visible.flatMap(r=>r.sourceIds));
       const otherMasters=(await Promise.all(masters.filter(v=>v!==m).map(inspect))).filter(v=>v.ruleCount);
       return {master:m.revision,version:data.editions[0]?.id ?? 0,rules:data.editions[0]?.rules ?? [],
         publishedAt:data.editions[0]?.created_at ?? null, previous:data.editions.slice(1,4).map(({id,created_at})=>({id,created_at})),
-        updates:data.updates.filter(v=>v.status!=="approved").slice(0,50).map(publicItem),
-        sources:data.sources.slice(0,100),runs:data.runs.slice(0,15).map(r=>({
+        updates:data.updates.filter(v=>v.status!=="approved").filter((v,i)=>i<50 || visible.some(r=>r.id===v.runId)).map(publicItem),
+        sources:data.sources.filter((v,i)=>i<100 || linked.has(v.id)),runs:visible.map(r=>({
           ...publicItem(r),
-          stalled:["queued","running"].includes(r.status) && !scheduledRuns.has(m.revision+":"+r.id) &&
-            !jobs.some(([k,jid])=>k==="run" && jid===r.id),
-        })),otherMasters,examples:manualOnly ? [] : examples,
-        extractor:{mode:manualOnly ? "manual":"fixture",aiEnabled:false,maxSourcesPerRun:5,maxCostYen:extractor.budget,
+          stalled:stalled(r),retryable:activeRun(r) ? [] : retryable(r),
+        })),otherMasters,examples:cloud ? [] : examples,
+        extractor:{mode:dispatch ? "tasks" : cloud ? "manual":"fixture",aiEnabled:false,maxSourcesPerRun:5,maxCostYen:extractor.budget,
           estimatedYenPerSource:extractor.cost,modelVersion:"offline-fixture-v1",promptVersion:"extract-v1"}};
     }
     if (method==="GET" && !action) return Response.json(await state());
@@ -295,7 +334,7 @@ export function createApi(masters:Master[], repo:Repository=memory(),
       if (existing) return existing;
       const draft:Draft={id:++data.sequence,requestKey:key,rule:clean(rule),status:"queued",checkedAt:now()};
       data.updates.unshift(draft);
-      if (manualOnly) check(draft,m);
+      if (cloud) check(draft,m);
       else jobs.push(["manual",draft.id]);
       return draft;
     }
@@ -314,6 +353,7 @@ export function createApi(masters:Master[], repo:Repository=memory(),
       const title=String(b.title).trim();
       const existing=data.sources.find(s=>s.url===url);
       if (existing) {
+        if (cloud && data.runs.some(r=>activeRun(r) && r.sourceIds.includes(existing.id))) throw new Failure(409);
         if (existing.goal!==goal) delete existing.fingerprint;
         Object.assign(existing,{title,goal});
       } else data.sources.unshift({id:++data.sequence,title,url,goal,status:"unfetched",
@@ -327,6 +367,8 @@ export function createApi(masters:Master[], repo:Repository=memory(),
     } else if (resume) {
       const run=requireItem(data.runs.find(v=>v.id===Number(resume[1])));
       if (!["queued","running"].includes(run.status)) throw new Failure(409);
+      if (dispatch && !stalled(run)) throw new Failure(409);
+      if (dispatch && run.dispatchedAt) { run.attempt=(run.attempt ?? 0)+1; delete run.dispatchedAt; }
       if (!scheduledRuns.has(m.revision+":"+run.id)) jobs.push(["run",run.id]);
       body={...await state(),acceptedRun:publicItem(run)};
       status=202;
@@ -334,19 +376,26 @@ export function createApi(masters:Master[], repo:Repository=memory(),
       const key=requestKey(b.requestKey);
       let run=data.runs.find(r=>r.requestKey===key);
       if (run) {
-        if (["queued","running"].includes(run.status) && !scheduledRuns.has(m.revision+":"+run.id))
+        if (dispatch && (run.retryOf!==(retry ? Number(retry[1]):undefined) ||
+            ((b.sourceIds!==undefined || !retry) && JSON.stringify(ids(b.sourceIds))!==JSON.stringify(run.sourceIds)) ||
+            (!retry && (b.force ?? false)!==run.force)))
+          throw new Failure(409);
+        if (dispatch && (!activeRun(run) || run.dispatchedAt)) return Response.json({...await state(),acceptedRun:publicItem(run)},{status:202});
+        if (activeRun(run) && !scheduledRuns.has(m.revision+":"+run.id))
           jobs.push(["run",run.id]);
       } else {
-        const selected=retry ? requireItem(data.runs.find(v=>v.id===Number(retry[1]))).results
-          .filter(v=>v.status==="failed" && v.errorKind!=="billing_unknown" && data.sources.some(s=>s.id===v.sourceId))
-          .map(v=>v.sourceId) : ids(b.sourceIds);
+        if (dispatch && retry && activeRun(requireItem(data.runs.find(v=>v.id===Number(retry[1]))))) throw new Failure(409);
+        const allowed=retry ? retryable(requireItem(data.runs.find(v=>v.id===Number(retry[1])))) : [];
+        const selected=retry && b.sourceIds===undefined ? allowed : ids(b.sourceIds);
+        if (retry && selected.some(id=>!allowed.includes(id))) throw new Failure(422);
         if (!selected.length || selected.length>5) throw new Failure(422);
         if (b.force!==undefined && typeof b.force!=="boolean") throw new Failure(422);
         const reserved=data.runs.reduce((n,r)=>n+(Number.isFinite(r.usage?.estimatedYen) ? r.usage.estimatedYen : 0),0);
         const estimatedYen=selected.length*extractor.cost;
         if (reserved+estimatedYen>extractor.budget) throw new Failure(422,"更新費用が上限を超えます。");
+        if (dispatch && data.runs.some(r=>activeRun(r) && r.sourceIds.some(id=>selected.includes(id)))) throw new Failure(409);
         for (const id of selected) requireItem(data.sources.find(s=>s.id===id)).status="queued";
-        run={id:++data.sequence,requestKey:key,status:"queued",sourceIds:selected,force:!!retry || b.force===true,
+        run={id:++data.sequence,requestKey:key,...(retry ? {retryOf:Number(retry[1])}:{}),status:"queued",sourceIds:selected,force:!!retry || b.force===true,
           results:[],createdAt:now(),extractor:"fixture",modelVersion:"offline-fixture-v1",
           promptVersion:"extract-v1",usage:{apiCalls:0,estimatedYen}};
         data.runs.unshift(run);
@@ -369,7 +418,7 @@ export function createApi(masters:Master[], repo:Repository=memory(),
       } else {
         if (d.status==="failed") {
           d.status="queued"; delete d.problem; delete d.errorKind;
-          if (manualOnly) check(d,m);
+          if (cloud) check(d,m);
           else jobs.push(["manual",d.id]);
         }
         status=202;
@@ -398,14 +447,30 @@ export function createApi(masters:Master[], repo:Repository=memory(),
       data.editions=data.editions.slice(0,4);
     } else throw new Failure(404);
     await repo.save(m.revision,data);
-    for (const [kind,id] of jobs) schedule(m,kind,id);
+    for (const [kind,id] of jobs) {
+      if (!dispatch || kind!=="run") { schedule(m,kind,id); continue; }
+      const run=requireItem(data.runs.find(r=>r.id===id));
+      try {
+        await dispatch({master:m.revision,id,requestKey:run.requestKey,attempt:run.attempt ?? 0});
+      } catch {
+        throw new Failure(503,"受付 #"+id+" を保存しました。状態を確認し、中断分を再開してください。");
+      }
+      // The worker may already have advanced the generation. Never overwrite its progress.
+      run.dispatchedAt=now();
+      try { await repo.save(m.revision,data); }
+      catch (error) {
+        if (!(error instanceof Failure && error.status===409)) throw error;
+        Object.assign(data,await repo.load(m.revision));
+      }
+      body={...await state(),acceptedRun:publicItem(data.runs.find(r=>r.id===id) ?? run)};
+    }
     return Response.json(body ?? await state(),{status});
   }
 
-  return async (request:Request) => {
+  const handle=async (request:Request) => {
     try {
       const url=new URL(request.url), headers=request.headers;
-      if ((manualOnly ? headers.get("X-Planner")!=="knowledge" : headers.get("X-Gakumas")!=="local") || ![null,"same-origin"].includes(headers.get("Sec-Fetch-Site")) ||
+      if ((cloud ? headers.get("X-Planner")!=="knowledge" : headers.get("X-Gakumas")!=="local") || ![null,"same-origin"].includes(headers.get("Sec-Fetch-Site")) ||
           (headers.has("Origin") && headers.get("Origin")!==url.origin) ||
           (request.method!=="GET" && headers.get("Content-Type")?.split(";")[0].trim().toLowerCase()!=="application/json")) throw new Failure(403);
       const b=request.method==="GET" ? {} : await request.json().catch(()=>null);
@@ -416,4 +481,10 @@ export function createApi(masters:Master[], repo:Repository=memory(),
       throw err;
     }
   };
+  return Object.assign(handle,{async processTask(task:Parameters<Dispatch>[0]) {
+    const m=requireItem(masters.find(v=>v.revision===task.master));
+    const run=requireItem((await repo.load(m.revision)).runs.find(r=>r.id===task.id && r.requestKey===task.requestKey));
+    if (task.attempt!==(run.attempt ?? 0) || !["queued","running"].includes(run.status)) return;
+    await execute(m,run.id);
+  }});
 }

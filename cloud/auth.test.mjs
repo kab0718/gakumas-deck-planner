@@ -227,3 +227,87 @@ test("two instances cannot overwrite concurrent edits to the same master",async(
   await assert.rejects(b.save(version,stale),{status:409});
   assert.equal((await b.load(version)).sequence,42);
 });
+
+import {taskDispatcher} from "./tasks.mjs";
+import {worker} from "./mock.mjs";
+test("Cloud Tasks sends only identifiers with deterministic task name and OIDC",async()=>{
+  const requests=[];
+  const send=taskDispatcher({ANALYSIS_QUEUE:"projects/demo/locations/asia-northeast1/queues/test",
+    ANALYSIS_URL:"https://demo.run.app",ANALYSIS_CALLER:"worker@demo.iam.gserviceaccount.com"},
+    {request:async options=>{requests.push(options);if (requests.length>1) throw {response:{status:409}};}});
+  const task={master:version,id:5,requestKey:"request-key",attempt:0};
+  await send(task);await send(task);
+  const first=requests[0].data.task;
+  assert.equal(first.name,requests[1].data.task.name);
+  assert.equal(first.httpRequest.oidcToken.audience,"https://demo.run.app");
+  assert.deepEqual(JSON.parse(Buffer.from(first.httpRequest.body,"base64")),task);
+  assert.equal(taskDispatcher({}),undefined);
+});
+
+test("queue outage, resume, duplicate delivery, partial results, retries and approvals",async t=>{
+  const raw=JSON.stringify({version,cards,idols});
+  const store=knowledgeStore();
+  const db={...store,collection:name=>name==="sampleMasters" ?
+    {doc:()=>({get:async()=>({data:()=>({raw,history:JSON.stringify({current:3,editions:[{id:3,rules:[]}]})})})})}
+    : store.collection(name)};
+  let down=true,calls=0;
+  const tasks=[];
+  const dispatch=async task=>{if (down) throw Error("offline");tasks.push(task);};
+  const extractor={budget:0,cost:0,async extract({url,title,goal}){
+    calls++;
+    if (title==="timeout") return {errorKind:"timeout"};
+    if (title==="permanent") return {errorKind:"unknown_card"};
+    if (title==="unknown") throw Error();
+    return {rule:{url,title,goal,modeId:"hif",planId:"sense",slot:"helper",cardId:"H1",
+      minLevel:1,position:"第1章",direction:"recommend",reason:"試験"}};
+  }};
+  const api=createApi(db,{},undefined,undefined,dispatch,extractor);
+  const server=sampleServer(async jwt=>jwt==="owner",api).listen(0,"127.0.0.1");
+  const service=worker(createApi(db,{},undefined,undefined,dispatch,extractor),"analysis").listen(0,"127.0.0.1");
+  t.after(()=>{server.close();service.close();});
+  await Promise.all([once(server,"listening"),once(service,"listening")]);
+  const host="127.0.0.1:"+server.address().port;
+  async function call(action="",body,status=200,token="owner"){
+    const res=await fetch("http://"+host+"/api/knowledge"+action+"?master="+version,{
+      method:body?"POST":"GET",body:body&&JSON.stringify(body),headers:{Origin:"https://"+host,
+        "X-Goog-IAP-JWT-Assertion":token,"X-Planner":"knowledge","Content-Type":"application/json"}});
+    assert.equal(res.status,status,action);
+    return res.ok ? res.json():null;
+  }
+  async function deliver(task,queue="analysis"){
+    const res=await fetch("http://127.0.0.1:"+service.address().port+"/analysis",{
+      method:"POST",body:JSON.stringify(task),headers:{"X-CloudTasks-QueueName":queue}});
+    return res.status;
+  }
+  for (const title of ["ok","timeout","unknown","permanent"])
+    await call("/sources",{title,url:"https://example.org/"+title},201);
+  const sourceIds=(await call()).sources.map(s=>s.id);
+  const input={sourceIds,force:false,requestKey:"batch-001"};
+  await call("/runs",input,403,"other");
+  await call("/runs",{...input,force:"yes"},422);
+  await call("/runs",{...input,sourceIds:[99]},404);
+  await call("/runs",input,503);
+  const [run]=(await call()).runs;
+  assert.equal(run.stalled,true);
+  down=false;
+  await call("/runs/"+run.id+"/resume",{},202);
+  await call("/runs",input,202);
+  assert.equal(tasks.length,1);
+  await call("/runs",{...input,force:true},409);
+  assert.equal(await deliver(tasks[0],"wrong"),403);
+  assert.equal(await deliver(tasks[0]),204);
+  assert.equal(await deliver(tasks[0]),204);
+  assert.equal(calls,4);
+  const state=await call();
+  assert.equal(state.runs[0].status,"partial");
+  assert.equal(state.updates.length,1);
+  assert.deepEqual(state.rules,[]);
+  await call("/runs/"+run.id+"/retry_failed",{requestKey:"retry-bad",sourceIds:[state.sources.find(s=>s.title==="permanent").id]},422);
+  const next=await call("/runs/"+run.id+"/retry_failed",{requestKey:"retry-001"},202);
+  assert.deepEqual(next.acceptedRun.sourceIds,[state.sources.find(s=>s.title==="timeout").id]);
+  assert.equal(await deliver(tasks[1]),204);
+  assert.equal(calls,5);
+  const approved=await call("/"+state.updates[0].id+"/approve",{base:3});
+  assert.equal(approved.rules.length,1);
+  assert.equal(approved.rules[0].title,"ok");
+});
