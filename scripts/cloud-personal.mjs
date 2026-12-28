@@ -8,9 +8,17 @@ import {verify} from "../src/master.ts";
 
 const digest=value=>createHash("sha256").update(value).digest("hex");
 
-export async function personalDocuments(files) {
-  const {meta:{version,format,counts,sha256,date,aliases},raw}=prepare(files);
+export async function personalDocuments(files,migration) {
+  const {meta:{version,format,counts,sha256,date,aliases},raw}=prepare(files,migration?.aliases);
   const meta={version,format,counts,sha256,date,aliases};
+  if (migration!==undefined) {
+    assert.match(migration.fromVersion,/^[a-f0-9]{40}$/);
+    assert.notEqual(migration.fromVersion,version);
+    assert.equal(migration.toVersion,version);
+    assert.ok(migration.aliases && new Set(Object.values(aliases)).size===Object.keys(aliases).length,
+      "旧IDの変換先が重複しています");
+    meta.fromVersion=migration.fromVersion;
+  }
   await verify({meta,raw});
   // Replace verbose source keys with numeric references. No event text, assets,
   // source metadata or original files are stored in the private reference tables.
@@ -47,10 +55,27 @@ export async function personalDocuments(files) {
   return {meta,documents};
 }
 
+export async function checkPrevious(previous,next,meta) {
+  if (previous.meta.version!==meta.fromVersion) throw Error("移行元の版が一致しません");
+  const before=await verify(previous);
+  const after=await verify({raw:next,meta});
+  for (const [from,to] of Object.entries(meta.aliases)) {
+    if (!["cards","idols"].some(key=>before[key].some(row=>row.id===from) && after[key].some(row=>row.id===to)))
+      throw Error("対応表の旧IDが存在しないか種類が異なります");
+  }
+}
+
 if (import.meta.main) {
-  const {meta,documents}=await personalDocuments(research());
+  const args=process.argv.slice(2);
+  const apply=args[0]==="--apply";
+  const options=apply ? args.slice(2) : args;
+  assert.ok(!options.length || (options.length===2 && options[0]==="--migration"),
+    "Usage: cloud-personal.mjs [--apply SHA256] [--migration FILE]");
+  const migration=options.length ? JSON.parse(readFileSync(options[1],"utf8")) : undefined;
+  const {meta,documents}=await personalDocuments(research(),migration);
+  if (migration) console.log("migration",meta.fromVersion,"->",meta.version,Object.keys(meta.aliases).length);
   console.log(meta.version,meta.sha256,meta.counts);
-  if (!process.argv.includes("--apply")) process.exit(0);
+  if (!apply) process.exit(0);
   const project=process.env.GOOGLE_CLOUD_PROJECT;
   assert.match(project??"",/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/);
   assert.equal(process.argv[3],meta.sha256,"Supply the checked device SHA-256 after --apply");
@@ -67,6 +92,12 @@ if (import.meta.main) {
   const set=await api(rules+active.rulesetName);
   assert.deepEqual(set.source.files.map(f=>f.content),[readFileSync("firestore.rules","utf8")]);
   const base="https://firestore.googleapis.com/v1/projects/"+project+"/databases/(default)/documents/privateMasters/";
+  if (migration) {
+    const previous=(await api(base+meta.fromVersion))?.fields;
+    assert.ok(previous,"移行元の版が未登録です");
+    await checkPrevious({raw:previous.raw.stringValue,meta:JSON.parse(previous.meta.stringValue)},
+      documents.get(meta.version).raw,meta);
+  }
   for(const [path,values] of documents) {
     const fields=Object.fromEntries(Object.entries(values).map(([k,stringValue])=>[k,{stringValue}]));
     const url=base+path;

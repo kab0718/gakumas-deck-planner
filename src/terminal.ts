@@ -1,13 +1,13 @@
-import { catalog, idolFor, inRange, installPersonal, type PersonalData } from "./catalog.ts";
+import { personal, catalog, idolFor, inRange, installPersonal, type PersonalData } from "./catalog.ts";
 import { validKnowledge } from "./knowledge.ts";
-import { cacheEdition, cachedEdition } from "./cache.ts";
-import { load, initialProfile, personalStorageKey, validate, save, type Profile } from "./profile.ts";
+import { cacheEdition, cachedEdition, pruneEditions } from "./cache.ts";
+import { load, initialProfile, storageKey, personalStorageKey, validate, save, type Profile } from "./profile.ts";
 import { verify, type Bundle, type Manifest } from "./master.ts";
 import type { Snapshot } from "./sync.ts";
 
 import { deviceKey, legacySync, readLegacy, type Migration } from "./device.ts";
 
-type State={revision:string; profile:Profile; sync?:Snapshot; meta:Manifest};
+type State={previousEdition?:string; revision:string; profile:Profile; sync?:Snapshot; meta:Manifest};
 let db:IDBDatabase;
 let current:State|undefined;
 export const terminal=()=>current;
@@ -39,6 +39,8 @@ function write(next:State,extras:Record<string,unknown>={}) {
     const req=store.get("current");
     req.onsuccess=()=>{
       if (req.result?.revision!==current?.revision) return tx.abort();
+      const old=current?.profile.knowledgeKey;
+      if (old && old!==next.profile.knowledgeKey) next.previousEdition=old;
       store.put(next,"current");
       for (const [key,value] of Object.entries(extras)) store.put(value,key);
     };
@@ -66,12 +68,17 @@ async function request(path:string) {
 
 export function migrateProfile(old:Profile,data:PersonalData,aliases:Record<string,string>={}) {
   const ids=new Set([...data.cards,...data.idols].map(v=>v.id));
+  const originals=new Map<string,string>();
   const id=(key:string)=>{
+    if (typeof key!=="string") throw Error("IDの形式が不正です。");
     const next=Object.hasOwn(aliases,key)?aliases[key]:key;
     if (!ids.has(next)) throw Error("不明なID "+key);
+    if (originals.has(next) && originals.get(next)!==key) throw Error("IDの対応が重複しています。");
+    originals.set(next,key);
     return next;
   };
   function map<T>(rows:Record<string,T>) {
+    if (!rows || typeof rows!=="object" || Array.isArray(rows)) throw Error("保存形式が不正です。");
     const mapped=Object.fromEntries(Object.entries(rows).map(([key,value])=>[id(key),value]));
     if (Object.keys(mapped).length!==Object.keys(rows).length) throw Error("IDの対応が重複しています。");
     return mapped;
@@ -81,13 +88,13 @@ export function migrateProfile(old:Profile,data:PersonalData,aliases:Record<stri
   p.owned=map(p.owned);
   p.idolStates=map(p.idolStates);
   s.idolId=id(s.idolId);
-  if (s.helperId) s.helperId=id(s.helperId);
+  if (s.helperId!==null) s.helperId=id(s.helperId);
   s.helperLevels=map(s.helperLevels);
-  if (s.helperBreaks) s.helperBreaks=map(s.helperBreaks);
+  if (s.helperBreaks!==undefined) s.helperBreaks=map(s.helperBreaks);
   s.fixed=s.fixed.map(id);
   s.excludeOwned=s.excludeOwned.map(id);
   s.excludeHelpers=s.excludeHelpers.map(id);
-  s.comparedTeam=s.comparedTeam?.map(id);
+  if (s.comparedTeam!==undefined) s.comparedTeam=s.comparedTeam.map(id);
   return {profile:p,id};
 }
 
@@ -180,7 +187,11 @@ export async function boot() {
   }
   try {
     const meta:Manifest=await (await request("active")).json();
-    if (import.meta.env.MODE==="cloud" && meta.format==="sample-1" && !current) return bootSample();
+    if (import.meta.env.MODE==="cloud" && meta.format==="sample-1" && !current) {
+      db.close();
+      await (await import("./deviceSession.ts")).enterDevice(()=>cleanDevice(true),true);
+      return bootSample();
+    }
     if (!/^[a-f0-9]{40}$/.test(meta.version)) throw Error("マスター版が不正です。");
     const same=current?.meta.version===meta.version;
     if (same && current!.meta.sha256!==meta.sha256) throw Error("同じ版の検証値が変わりました。");
@@ -204,6 +215,8 @@ export async function boot() {
     if (current && !same && fallback) extras.previous={...current,raw};
     if (current && !same && !fallback) throw Error("旧版を復元してから更新してください。");
     installPersonal(data);
+    if (current && !same && meta.fromVersion && meta.fromVersion!==current.meta.version)
+      throw Error("旧ID対応表の移行元と一致しません。");
     const {profile:next,id}=migrateProfile(profile ?? initialProfile(),data,same || !current ? {} : meta.aliases);
     validate(next);
     if (sync) {
@@ -254,4 +267,57 @@ export async function refreshEdition() {
   } catch {
     warning+=" 攻略情報の最新版を確認できなかったため、端末の適用状態を維持しています。";
   }
+}
+
+export async function cleanDevice(sample=false) {
+  const connection=await open(sample ? "gakumas.hif.cloud.sample" : undefined);
+  try {
+    const refs=await new Promise<Set<string>>((resolve,reject)=>{
+      const tx=connection.transaction("data"), store=tx.objectStore("data");
+      const live=store.get("current"), prior=store.get("previous"), migration=store.get("migration");
+      tx.onabort=()=>reject(tx.error);
+      tx.oncomplete=()=>{
+        try {
+          const keep=new Set<string>();
+          for (const state of [live.result,prior.result]) {
+            if (state?.profile.knowledgeKey) keep.add(state.profile.knowledgeKey);
+            if (state?.previousEdition) keep.add(state.previousEdition);
+          }
+          for (const raw of [migration.result?.checked ? null : migration.result?.saved,localStorage.getItem(sample ? storageKey : personalStorageKey)])
+            if (raw) keep.add(JSON.parse(raw).knowledgeKey);
+          resolve(keep);
+        } catch (error) { reject(error); }
+      };
+    });
+    await pruneEditions(refs,sample);
+  } finally { connection.close(); }
+}
+
+export async function clearDevice() {
+  const connection=await open();
+  try {
+    await new Promise<void>((resolve,reject)=>{
+      const tx=connection.transaction("data","readwrite");
+      tx.onabort=()=>reject(tx.error);
+      tx.oncomplete=()=>resolve();
+      tx.objectStore("data").clear();
+    });
+  } finally { connection.close(); }
+}
+
+export function previewBackup(raw:string,meta=current?.meta) {
+  const {knowledge,knowledgeKey:_,sync:__,...input}=JSON.parse(raw);
+  if (personal && input.masterVersion!==personal.version) {
+    if (!meta?.fromVersion || meta.version!==personal.version || input.masterVersion!==meta.fromVersion ||
+        !/^[a-f0-9]{40}$/.test(meta.fromVersion)) throw Error("この旧版に対応するID対応表がありません。");
+    if (knowledge!==undefined && (knowledge?.master!==input.masterVersion ||
+        !Array.isArray(knowledge.rules) || !Number.isSafeInteger(knowledge.version) || knowledge.version<0))
+      throw Error("旧版の攻略情報が不正です。");
+    const {profile}=migrateProfile(input as Profile,personal,meta.aliases);
+    validate(profile);
+    return {profile,from:meta.fromVersion,edition:undefined};
+  }
+  validate(input);
+  if (knowledge!==undefined && !validKnowledge(knowledge)) throw Error("攻略情報が不正です。");
+  return {profile:input,edition:knowledge,from:undefined};
 }
