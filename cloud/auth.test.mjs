@@ -311,3 +311,67 @@ test("queue outage, resume, duplicate delivery, partial results, retries and app
   assert.equal(approved.rules.length,1);
   assert.equal(approved.rules[0].title,"ok");
 });
+
+test("resuming a running batch restores dispatchedAt on worker start and expires claims by claimed sourceId",async t=>{
+  const {repository}=await import("./shared/backend/repository.ts");
+  const raw=JSON.stringify({version,cards,idols});
+  const store=knowledgeStore();
+  const db={...store,collection:name=>name==="sampleMasters" ?
+    {doc:()=>({get:async()=>({data:()=>({raw,history:JSON.stringify({current:3,editions:[{id:3,rules:[]}]})})})})}
+    : store.collection(name)};
+  let releaseWorker, workerClaimed;
+  const claimedReady=new Promise(r=>{workerClaimed=r;});
+  const workerGate=new Promise(r=>{releaseWorker=r;});
+  const extractor={budget:0,cost:0,async extract({url,title,goal}){
+    workerClaimed();
+    await workerGate;
+    return {rule:{url,title,goal,modeId:"hif",planId:"sense",slot:"helper",cardId:"H1",
+      minLevel:1,position:"第1章",direction:"recommend",reason:"試験"}};
+  }};
+  let workerApi;
+  let runningTask;
+  const dispatch=async task=>{
+    if (task.attempt>0) {
+      // Simulate the worker starting and advancing generation before the API writes dispatchedAt.
+      runningTask=workerApi.processTask(task);
+      await claimedReady;
+    }
+  };
+  const api=createApi(db,{},undefined,undefined,dispatch,extractor);
+  workerApi=createApi(db,{},undefined,undefined,dispatch,extractor);
+  const server=sampleServer(async jwt=>jwt==="owner",api).listen(0,"127.0.0.1");
+  t.after(()=>server.close());
+  await once(server,"listening");
+  const host="127.0.0.1:"+server.address().port;
+  async function call(action="",body,status=200){
+    const res=await fetch("http://"+host+"/api/knowledge"+action+"?master="+version,{
+      method:body?"POST":"GET",body:body&&JSON.stringify(body),headers:{Origin:"https://"+host,
+        "X-Goog-IAP-JWT-Assertion":"owner","X-Planner":"knowledge","Content-Type":"application/json"}});
+    assert.equal(res.status,status,action);
+    return res.json();
+  }
+  await call("/sources",{title:"first",url:"https://example.org/first"},201);
+  await call("/sources",{title:"second",url:"https://example.org/second"},201);
+  const sourceIds=(await call()).sources.map(s=>s.id);
+  const accepted=await call("/runs",{sourceIds,force:false,requestKey:"resume-race-001"},202);
+  const runId=accepted.acceptedRun.id;
+  // Simulate a crashed worker that left the run in "running" state with a stale dispatchedAt and stale claim on sourceIds[0].
+  const repo=repository(db,"knowledge");
+  const data=await repo.load(version);
+  const targetRun=data.runs.find(r=>r.id===runId);
+  targetRun.status="running";
+  targetRun.dispatchedAt=new Date(Date.now()-20*60*1000).toISOString();
+  targetRun.claim={sourceId:sourceIds[0],started:new Date(Date.now()-10*60*1000).toISOString()};
+  // Put sourceIds[1] first to ensure stale claim targets sourceIds[0], not sourceIds[1].
+  targetRun.sourceIds=[sourceIds[1],sourceIds[0]];
+  await repo.save(version,data);
+  const resumed=await call("/runs/"+runId+"/resume",{},202);
+  assert.equal(resumed.runs[0].stalled,false);
+  releaseWorker();
+  await runningTask;
+  const done=await call();
+  const r0=done.runs[0].results.find(r=>r.sourceId===sourceIds[0]);
+  const r1=done.runs[0].results.find(r=>r.sourceId===sourceIds[1]);
+  assert.equal(r0.errorKind,"billing_unknown");
+  assert.equal(r1.status,"pending");
+});

@@ -29,7 +29,7 @@ export function createApi(db=createDatabase(),auth=new GoogleAuth({
       headers=>headers.get("X-Planner")==="sync");
     const collection="knowledge";
     // A fixture recommendation must never enter a personal approval queue.
-    const disabled={budget:0,cost:0,extract:async()=>({errorKind:"ai_disabled"})};
+    const disabled={name:"disabled",modelVersion:"ai-disabled",budget:0,cost:0,extract:async()=>({errorKind:"ai_disabled"})};
     const analysis=extractor ?? (meta.version===version ? undefined : disabled);
     const knowledge=createKnowledge([master],repository(db,collection,seed),undefined,analysis,true,dispatch);
     async function currentEdition() {

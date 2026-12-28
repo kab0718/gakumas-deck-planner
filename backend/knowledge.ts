@@ -32,6 +32,7 @@ export function memory():Repository {
   };
 }
 export type Extractor = {
+  name?:string; modelVersion?:string;
   cost:number; budget:number;
   extract:(source:Readonly<Source>,master:Master)=>Promise<{rule?:Memo; errorKind?:string; fingerprint?:string}>;
 };
@@ -172,7 +173,7 @@ export function createApi(masters:Master[], repo:Repository=memory(),
           const data=await repo.load(m.revision);
           const run=data.runs.find(v=>v.id===id);
           if (!run || !["queued","running"].includes(run.status)) return undefined;
-          if (run.status!=="running") {
+          if (run.status!=="running" || (cloud && !run.dispatchedAt)) {
             run.status="running";
             if (cloud) run.dispatchedAt=now();
             await repo.save(m.revision,data);
@@ -198,15 +199,23 @@ export function createApi(masters:Master[], repo:Repository=memory(),
               if (run.claim) {
                 if (Date.now()-Date.parse(run.claim.started)<300000) throw new Failure(409);
                 // A process stopped after claiming the source. Never repeat a possibly billed call.
-                run.results.push({sourceId:sid,url:source.url,title:source.title,status:"failed",
-                  errorKind:"billing_unknown",problem:"呼び出しの完了を確認できません。",updateIds:[]});
+                const claimedId=run.claim.sourceId;
+                const claimed=data.sources.find(s=>s.id===claimedId);
+                if (!run.results.some(r=>r.sourceId===claimedId)) {
+                  run.results.push({sourceId:claimedId,goal:claimed?.goal,url:claimed?.url ?? "",
+                    title:claimed?.title ?? "削除済みの情報源",status:"failed",
+                    errorKind:"billing_unknown",problem:"呼び出しの完了を確認できません。",updateIds:[]});
+                }
                 delete run.claim;
-                source.status="failed";
-                source.errorKind="billing_unknown";
+                if (claimed) {
+                  claimed.status="failed";
+                  claimed.errorKind="billing_unknown";
+                }
                 await repo.save(m.revision,data);
-                return "skip" as const;
+                if (claimedId===sid) return "skip" as const;
               }
               run.claim={sourceId:sid,started:now()};
+              if (!run.dispatchedAt) run.dispatchedAt=now();
               await repo.save(m.revision,data);
             }
             return {...source};
@@ -325,7 +334,7 @@ export function createApi(masters:Master[], repo:Repository=memory(),
           stalled:stalled(r),retryable:activeRun(r) ? [] : retryable(r),
         })),otherMasters,examples:cloud ? [] : examples,
         extractor:{mode:dispatch ? "tasks" : cloud ? "manual":"fixture",aiEnabled:false,maxSourcesPerRun:5,maxCostYen:extractor.budget,
-          estimatedYenPerSource:extractor.cost,modelVersion:"offline-fixture-v1",promptVersion:"extract-v1"}};
+          estimatedYenPerSource:extractor.cost,modelVersion:extractor.modelVersion ?? "offline-fixture-v1",promptVersion:"extract-v1"}};
     }
     if (method==="GET" && !action) return Response.json(await state());
     if (method!=="POST") throw new Failure(404);
@@ -368,7 +377,7 @@ export function createApi(masters:Master[], repo:Repository=memory(),
       const run=requireItem(data.runs.find(v=>v.id===Number(resume[1])));
       if (!["queued","running"].includes(run.status)) throw new Failure(409);
       if (dispatch && !stalled(run)) throw new Failure(409);
-      if (dispatch && run.dispatchedAt) { run.attempt=(run.attempt ?? 0)+1; delete run.dispatchedAt; }
+      if (dispatch) { run.attempt=(run.attempt ?? 0)+1; delete run.dispatchedAt; }
       if (!scheduledRuns.has(m.revision+":"+run.id)) jobs.push(["run",run.id]);
       body={...await state(),acceptedRun:publicItem(run)};
       status=202;
@@ -396,7 +405,7 @@ export function createApi(masters:Master[], repo:Repository=memory(),
         if (dispatch && data.runs.some(r=>activeRun(r) && r.sourceIds.some(id=>selected.includes(id)))) throw new Failure(409);
         for (const id of selected) requireItem(data.sources.find(s=>s.id===id)).status="queued";
         run={id:++data.sequence,requestKey:key,...(retry ? {retryOf:Number(retry[1])}:{}),status:"queued",sourceIds:selected,force:!!retry || b.force===true,
-          results:[],createdAt:now(),extractor:"fixture",modelVersion:"offline-fixture-v1",
+          results:[],createdAt:now(),extractor:extractor.name ?? "fixture",modelVersion:extractor.modelVersion ?? "offline-fixture-v1",
           promptVersion:"extract-v1",usage:{apiCalls:0,estimatedYen}};
         data.runs.unshift(run);
         jobs.push(["run",run.id]);

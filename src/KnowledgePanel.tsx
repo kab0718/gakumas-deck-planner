@@ -109,6 +109,7 @@ export function KnowledgePanel({ current, selection, apply }: Props) {
   const [forceRun, setForceRun] = useState(false);
   const requestId = useRef(crypto.randomUUID());
   const runRequestId = useRef(crypto.randomUUID());
+  const retryKeys = useRef(new Map<string, string>());
   const candidates = cards.filter(c => c.plan === "any" || c.plan === plan);
   const chosen = candidates.find(c => c.id === card) ?? candidates[0];
   const partnerCandidates = candidates.filter(c => c.id !== chosen.id);
@@ -122,11 +123,11 @@ export function KnowledgePanel({ current, selection, apply }: Props) {
   const activeSelected = selectedSources.filter(id => sources.some(s => s.id === id));
   const pendingDrafts = (data?.updates ?? []).filter(item => item.status === "pending");
 
-  async function refresh() {
-    const state: State = await request("",undefined,lookup);
+  async function refresh(runId = "") {
+    const state: State = await request("",undefined,runId);
     if (!validKnowledge(state)) throw Error("マスター版と攻略情報が一致しません。");
     setData(state);
-    if (lookup) setMessage(state.runs?.some(r=>String(r.id)===lookup) ? "受付 #"+lookup+" を更新履歴に表示しました。" : "該当する受付IDがありません。");
+    if (runId) setMessage(state.runs?.some(r=>String(r.id)===runId) ? "受付 #"+runId+" を更新履歴に表示しました。" : "該当する受付IDがありません。");
   }
 
   async function run(fn: () => Promise<void>) {
@@ -165,7 +166,7 @@ export function KnowledgePanel({ current, selection, apply }: Props) {
   }
 
   return <main className="knowledge">
-    <div className="heading"><h1>攻略情報</h1><button disabled={busy} onClick={() => run(refresh)}>状態を確認</button></div>
+    <div className="heading"><h1>攻略情報</h1><button disabled={busy} onClick={() => run(() => refresh())}>状態を確認</button></div>
     <p>
       端末で適用中　{current ? "v" + current.version + " ・ " + current.rules.length + "件" : "補正なし"}
       　／　{!canRun ? "手入力のみ（外部AI無効）" : extractor?.aiEnabled
@@ -330,7 +331,7 @@ export function KnowledgePanel({ current, selection, apply }: Props) {
           <button className="primary" disabled={busy || !data}>下書きを検査</button>
         </form>
 
-        {cloud && canRun && <form className="sheet" onSubmit={e=>{e.preventDefault();void run(refresh);}}>
+        {cloud && canRun && <form className="sheet" onSubmit={e=>{e.preventDefault();void run(()=>refresh(lookup));}}>
           <label>受付ID（バッチ番号）<input type="number" min="1" required value={lookup} onChange={e=>setLookup(e.target.value)}/></label>
           <button disabled={busy}>進捗を照会</button>
         </form>}
@@ -340,8 +341,12 @@ export function KnowledgePanel({ current, selection, apply }: Props) {
             const eligible=item.retryable ?? item.results.filter(r=>r.status==="failed" && r.errorKind!=="billing_unknown" && sources.some(s=>s.id===r.sourceId)).map(r=>r.sourceId);
             const failedCount=eligible.length;
             const retrySources=async (sourceIds:number[])=>{
-              const next: State = await request("/runs/" + item.id + "/retry_failed", { requestKey: crypto.randomUUID(),sourceIds });
+              const slotKey=item.id+":"+sourceIds.join(",");
+              const key=retryKeys.current.get(slotKey) ?? crypto.randomUUID();
+              retryKeys.current.set(slotKey,key);
+              const next: State = await request("/runs/" + item.id + "/retry_failed", { requestKey: key,sourceIds });
               if (!validKnowledge(next)) throw Error("取得したデータを検証できませんでした。");
+              retryKeys.current.delete(slotKey);
               setData(next);
               setMessage(`失敗した${sourceIds.length}件の再試行を受け付けました。`);
             };
