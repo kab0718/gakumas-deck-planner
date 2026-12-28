@@ -1,8 +1,10 @@
 import { cardFor, catalog, eligible, forIdol, personal, idolFor, inRange, version, type Change } from "./catalog.ts";
 import { deckClaims, correction } from "./knowledge.ts";
-import { extraEffects, scoring, validScenario } from "./scenario.ts";
-import { bestTeams } from "./partial.ts";
+import { extraEffects, scoring, spMultiplier, validScenario } from "./scenario.ts";
+import { bestTeams, rawUtility, scoreDifference } from "./partial.ts";
 import type { Input } from "./profile.ts";
+
+const typeLabels = ["Vo", "Da", "Vi"];
 
 export function active(rows: Change[], level: number) {
   const slots = new Map<string, Change>();
@@ -23,9 +25,25 @@ function evaluate(input: Input, rows: Change[], level: number) {
 
 function support(input: Input, id: string, level: number) {
   const card = cardFor(id);
-  const rows = evaluate(input,card.changes,level);
-  if (input.scenario) rows.push(...extraEffects(card.modifiers,level,idolFor(input.idolId).main!,input.scenario));
+  const rawRows = evaluate(input,card.changes,level);
+  const rows: Change[] = [];
+  if (input.scenario) {
+    const spCount = spMultiplier(input.scenario);
+    for (const [lv, slot, vec] of rawRows) {
+      if (vec[0]) rows.push([lv, "SP終了×" + spCount, [vec[0] * spCount, 0]]);
+      if (vec[1]) rows.push([lv, slot, [0, vec[1]]]);
+    }
+    rows.push(...extraEffects(card.modifiers,level,idolFor(input.idolId).main!,input.scenario));
+  } else {
+    rows.push(...rawRows);
+  }
   return rows;
+}
+
+function cardAlign(id: string, main?: number) {
+  if (main === undefined) return 0;
+  const type = cardFor(id).type;
+  return type === typeLabels[main] ? 2 : type === "アシスト" ? 1 : 0;
 }
 
 function score(input: Input, ids: string[], helper: string) {
@@ -44,13 +62,18 @@ function score(input: Input, ids: string[], helper: string) {
   const basic = points.reduce((total, p) => total + p, 0);
   const claims = deckClaims(input,ids,helper);
   const bonus = correction(input,claims);
+  const align = personal ? [...ids, helper].reduce((n, id) => n + cardAlign(id, idol.main), 0) : 0;
+  const raw = personal
+    ? rawUtility(after, targets, weights)
+    : targets.reduce((total, cap, i) => total + weights[i] * Math.max(0, after[i]) / cap, 0);
   return {
     axes, targets, weights, claims,
     own, helper: { id: helper, level, effects }, training, awakening,
     before, after, points, basic, bonus, total: basic+bonus, gap: 0,
+    align, raw,
     unevaluated: personal ? [input.scenario ? "回数・条件が不明な効果" : "体力・イベント・条件付き効果","プラン相性","H.I.F固有"] : [],
     masterVersion: version, knowledgeVersion: input.knowledge?.version ?? 0,
-    logicVersion: !input.legacy ? "hif-0.6.0" : input.scenario ? "scenario-1" : personal ? "sp-probe-1" : "synthetic-1",
+    logicVersion: !input.legacy ? "hif-0.6.1" : input.scenario ? "scenario-1" : personal ? "sp-probe-1" : "synthetic-1",
   };
 }
 export type Deck = ReturnType<typeof score>;
@@ -65,12 +88,19 @@ function* combinations(pool: string[], count: number, start = 0): Generator<stri
   }
 }
 
-function compare(a: Deck, b: Deck) {
-  const points = b.total - a.total || b.basic - a.basic;
+export function compareDecks(a: Deck, b: Deck, legacy = false) {
+  const points = legacy ? b.total - a.total || b.basic - a.basic
+    : scoreDifference(b.total, a.total) || scoreDifference(b.basic, a.basic);
   if (points) return points;
+  if (!legacy) {
+    const tie = b.align - a.align || scoreDifference(b.raw, a.raw);
+    if (tie) return tie;
+  }
   const ids = (deck: Deck) => [...deck.own.map(c => c.id), deck.helper.id].join("\0");
   return ids(a) < ids(b) ? -1 : ids(a) === ids(b) ? 0 : 1;
 }
+
+const deckSetKey = (deck: Deck) => [...deck.own.map(c => c.id), deck.helper.id].sort().join("\0");
 
 export const errors = {
   INVALID_SCENARIO: "試算条件と目標値を確認してください。",
@@ -118,6 +148,7 @@ export function search(input: Input): Result {
     (!helperId || helperId === id) && allowed(id) && !excludeHelpers.includes(id));
   const decks: Deck[] = [];
   let count = 0;
+  const dedup = !input.legacy && needed > 0;
   if (personal && needed > 0) {
     const { targets, weights } = scoring(input.goal,input.scenario,input.legacy);
     const pairIds = new Set(input.legacy || input.knowledge?.master !== version ? [] :
@@ -142,7 +173,7 @@ export function search(input: Input): Result {
     const choices = [...new Set([...pool, ...helpers])].sort().filter(id => !fixed.includes(id)).map(id => {
       const metrics = (level: number) => sum(support(input,id,level),targets);
       const ownOk = pool.includes(id), helperOk = helpers.includes(id);
-      return { id,
+      return { id, align: cardAlign(id, idol.main),
         ownBonus: ownOk ? single(id,"owned") : 0,
         helperBonus: helperOk ? single(id,"helper") : 0,
         own: ownOk ? metrics(owned[id]) : undefined,
@@ -156,12 +187,21 @@ export function search(input: Input): Result {
     for (const helper of helpers) {
       if (ids.includes(helper)) continue;
       count++;
-      decks.push(score(input, ids, helper));
-      decks.sort(compare);
+      const candidate = score(input, ids, helper);
+      if (dedup) {
+        const key = deckSetKey(candidate);
+        const dup = decks.findIndex(d => deckSetKey(d) === key);
+        if (dup !== -1) {
+          if (compareDecks(candidate, decks[dup], !!input.legacy) >= 0) continue;
+          decks.splice(dup, 1);
+        }
+      }
+      decks.push(candidate);
+      decks.sort((a, b) => compareDecks(a, b, !!input.legacy));
       if (decks.length > 3) decks.pop();
     }
   }
   if (!count) return fail("NO_HELPER");
-  for (const deck of decks) deck.gap = deck.total - decks[0].total;
+  for (const deck of decks) deck.gap = input.legacy ? deck.total - decks[0].total : scoreDifference(deck.total, decks[0].total);
   return { decks, count };
 }
