@@ -17,3 +17,6 @@ shared/backend/*
 shared/src/*
 !shared/src/sync.ts
 !shared/src/master.ts
+!shared/backend/knowledge.ts
+!shared/backend/repository.ts
+!shared/src/conditions.ts

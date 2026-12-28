@@ -1,6 +1,6 @@
 import { personal, catalog, idolFor, inRange, installPersonal, type PersonalData } from "./catalog.ts";
 import { validKnowledge } from "./knowledge.ts";
-import { cachedEdition, pruneEditions } from "./cache.ts";
+import { cacheEdition, cachedEdition, pruneEditions } from "./cache.ts";
 import { load, initialProfile, storageKey, personalStorageKey, validate, save, type Profile } from "./profile.ts";
 import { verify, type Bundle, type Manifest } from "./master.ts";
 import type { Snapshot } from "./sync.ts";
@@ -12,6 +12,7 @@ let db:IDBDatabase;
 let current:State|undefined;
 export const terminal=()=>current;
 export let warning="";
+let offline=false;
 
 function open(name="gakumas.hif.personal") {
   return new Promise<IDBDatabase>((resolve,reject)=>{
@@ -108,7 +109,9 @@ async function confirmMigration(state:State,raw:string) {
     const {profile:restored}=await readLegacy(state.meta,backup);
     validate(restored);
     if (restored.knowledgeKey) await cachedEdition(restored.knowledgeKey);
-    if (JSON.stringify(restored)!==JSON.stringify(state.profile) ||
+    if (state.profile.knowledgeKey) await cachedEdition(state.profile.knowledgeKey);
+    // Cloud startup can replace only the edition reference before the second boot.
+    if (JSON.stringify({...restored,knowledgeKey:undefined})!==JSON.stringify({...state.profile,knowledgeKey:undefined}) ||
         JSON.stringify(JSON.parse(backup.base ?? "null"))!==JSON.stringify(state.sync ?? null)) return;
   }
   const keys:[string,string|null][]=[[deviceKey,backup.device],[personalStorageKey,backup.saved],
@@ -136,6 +139,7 @@ function checkSync(sync:Snapshot,id:(key:string)=>string) {
 }
 
 export async function bootSample() {
+  offline=false;
   const {version,cards,idols}=await import("./catalog.ts");
   db=await open("gakumas.hif.cloud.sample");
   current=await get<State>("current");
@@ -161,11 +165,13 @@ export async function bootSample() {
     }
   } catch(error) {
     if (!current) throw error;
+    offline=true;
     warning="マスターを確認できないため、端末のサンプルを使用しています。";
   }
 }
 
 export async function boot() {
+  offline=false;
   db=await open();
   current=await get<State>("current");
   const raw=await get<string>("raw");
@@ -233,7 +239,33 @@ export async function boot() {
   } catch (err) {
     if (!fallback) throw err;
     installPersonal(fallback);
+    offline=true;
     warning="更新を保留し、保存済みの版を使用しています。"+(err instanceof Error?err.message:"");
+  }
+}
+
+// A failed edition fetch must never invalidate an otherwise usable offline profile.
+export async function refreshEdition() {
+  if (!current) return;
+  if (offline || (typeof navigator!=="undefined" && navigator.onLine===false)) {
+    warning+=" 攻略情報の最新版を確認できなかったため、端末の適用状態を維持しています。";
+    return;
+  }
+  const {meta,profile}=current;
+  try {
+    const response=await fetch("/api/edition/current?master="+encodeURIComponent(meta.version),
+      {cache:"no-store",signal:AbortSignal.timeout(8000)});
+    if (!response.ok) throw Error();
+    const {master,version,rules}=await response.json();
+    const next={master,version,rules};
+    if (master!==meta.version || !validKnowledge(next)) throw Error();
+    if (!version && !rules.length) return;
+    const saved=profile.knowledgeKey ? await cachedEdition(profile.knowledgeKey).catch(()=>undefined) : undefined;
+    if (saved && saved.version===version && JSON.stringify(saved.rules)===JSON.stringify(rules)) return;
+    const knowledgeKey=await cacheEdition(next);
+    await persist({...profile,knowledgeKey});
+  } catch {
+    warning+=" 攻略情報の最新版を確認できなかったため、端末の適用状態を維持しています。";
   }
 }
 
