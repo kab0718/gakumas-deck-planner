@@ -12,6 +12,7 @@ let db:IDBDatabase;
 let current:State|undefined;
 export const terminal=()=>current;
 export let warning="";
+let offline=false;
 
 function open(name="gakumas.hif.personal") {
   return new Promise<IDBDatabase>((resolve,reject)=>{
@@ -131,6 +132,7 @@ function checkSync(sync:Snapshot,id:(key:string)=>string) {
 }
 
 export async function bootSample() {
+  offline=false;
   const {version,cards,idols}=await import("./catalog.ts");
   db=await open("gakumas.hif.cloud.sample");
   current=await get<State>("current");
@@ -156,11 +158,13 @@ export async function bootSample() {
     }
   } catch(error) {
     if (!current) throw error;
+    offline=true;
     warning="マスターを確認できないため、端末のサンプルを使用しています。";
   }
 }
 
 export async function boot() {
+  offline=false;
   db=await open();
   current=await get<State>("current");
   const raw=await get<string>("raw");
@@ -222,6 +226,7 @@ export async function boot() {
   } catch (err) {
     if (!fallback) throw err;
     installPersonal(fallback);
+    offline=true;
     warning="更新を保留し、保存済みの版を使用しています。"+(err instanceof Error?err.message:"");
   }
 }
@@ -229,6 +234,10 @@ export async function boot() {
 // A failed edition fetch must never invalidate an otherwise usable offline profile.
 export async function refreshEdition() {
   if (!current) return;
+  if (offline || (typeof navigator!=="undefined" && navigator.onLine===false)) {
+    warning+=" 攻略情報の最新版を確認できなかったため、端末の適用状態を維持しています。";
+    return;
+  }
   const {meta,profile}=current;
   try {
     const response=await fetch("/api/edition/current?master="+encodeURIComponent(meta.version),
