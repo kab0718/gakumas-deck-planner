@@ -6,7 +6,7 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createApi, memory } from "../backend/knowledge.ts";
 import { localMasters } from "./rehearsal.mjs";
-import { readPersonal } from "./personal.mjs";
+import { deriveVersion, readPersonal } from "./personal.mjs";
 import { FEATURED_CARD_IDS } from "./audit-hif-eval.mjs";
 import { cardFor, eligible, goals, installPersonal, plans } from "../src/catalog.ts";
 import { validKnowledge } from "../src/knowledge.ts";
@@ -177,7 +177,7 @@ export async function runPersonalVerification(root) {
   const recent = JSON.parse(readFileSync(resolve(researchDir, "recent-hif.json"), "utf8"));
 
   const personalData = readPersonal(root);
-  assert.equal(personalData.version, manual.revision);
+  assert.equal(personalData.version, deriveVersion(manual.revision));
   installPersonal(personalData);
 
   const masters = localMasters(personalData);
