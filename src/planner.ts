@@ -107,7 +107,10 @@ function evaluate(input: Input, rows: Change[], level: number) {
   const act = active(rows, level);
   if (!personal) return act.filter(row => row[2].some(Boolean));
   if (input.legacy) return projectLegacy(input, forIdol(act, input.idolId).filter(row => row[2].some(Boolean)));
-  return projectPersonal(input, act);
+  // Pre-growth snapshots have two fields per attribute, not three.
+  return projectPersonal(input, act.map(([lv, slot, v]): Change => [
+    lv, slot, v.length === 6 ? [v[0], v[1], 0, v[2], v[3], 0, v[4], v[5], 0] : v,
+  ]));
 }
 
 function support(input: Input, id: string, level: number) {

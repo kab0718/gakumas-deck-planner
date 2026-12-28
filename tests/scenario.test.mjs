@@ -208,3 +208,16 @@ test("同じ4.53点の加算誤差で属性適合度の優先順位が逆転し�
   const result = bestTeams(options, 1, [0, 0, 0], [400, 800, 25], [6, 6, 7], 0, undefined, false);
   assert.deepEqual(result.top.map(t => t.ids[0]), ["B", "A"]);
 });
+
+test("デッキ20枚SPと種別ごとの削除が想定回数を超えない", () => {
+  const rows = [
+    [1, "sp", "sp_deck20", 4, [1, 0, 0, 0]],
+    [1, "m", "delete_mental", -1, [1, 0, 0, 0]],
+    [1, "a", "delete_active", -1, [1, 0, 0, 0]],
+  ];
+  const scenario = { ...defaults, spLessons: 1, counts: { ...defaults.counts, spDeck20: 4, delete: 3 } };
+  for (const plan of ["logic", "sense", "anomaly"]) {
+    const effects = extraEffects(rows, 1, 0, scenario, { goal: "qualifier_stable", plan });
+    assert.deepEqual(effects.map(row => row[2][0]), plan === "logic" ? [1, 2, 1] : [1, 1, 2]);
+  }
+});

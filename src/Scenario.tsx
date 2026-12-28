@@ -27,7 +27,7 @@ export function ScenarioPanel({ value, change }: {
       <button className="link" onClick={() => setEditing(!editing)}>{editing ? "閉じる" : "条件を変更"}</button>
     </div>
     <div className="toggle">
-      <button aria-pressed={!value} onClick={() => { change(); setEditing(false); }}>SPのみ</button>
+      <button aria-pressed={!value} onClick={() => { change(); setEditing(false); }}>通常評価</button>
       <button aria-pressed={!!value} onClick={() => { if (!value) { change(defaults); setEditing(true); } }}>行動・体力を含む</button>
     </div>
     {value && <p>主力加算の目標 +{value.gainTarget} ・ 体力支援 +{value.staminaTarget} ・
@@ -54,7 +54,7 @@ export function ScenarioPanel({ value, change }: {
           min={0} max={actionMax(key)}/></label>)}</div>
       <label className="event-option"><input type="checkbox" name="events" defaultChecked={scenario.events}/>
         解放済みの選択肢なしイベントを各1回と仮定（イベント強化倍率は実機確認待ちのため未適用）</label>
-      <small>効果の回数上限を適用（回数0の対応済み行動は回数無制限、カード種別・方針一致の発動比率と第2属性SP回数は試算用の仮定・実機未照合）。固有Pアイテム/カードは承認済み攻略ルールで反映します。</small>
+      <small>デッキ20枚SPは想定SP回数が上限です。効果の回数上限を適用（回数0の対応済み行動は回数無制限、カード種別・方針一致の発動比率と第2属性SP回数は試算用の仮定・実機未照合）。固有Pアイテム/カードは承認済み攻略ルールで反映します。</small>
       <button className="primary">この条件で試算</button>
     </form>}
   </section>;

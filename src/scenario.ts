@@ -125,7 +125,7 @@ function triggerInfo(when: ModifierTrigger, main: number, scenario: Scenario, ct
     if (second !== undefined && attr === second) return { count: secSpCount, label: "第2SP終了" };
     return { count: 0, label: "" };
   }
-  if (when === "sp_deck20") return { count: scenario.counts.spDeck20 ?? 0, label: "デッキ20枚SP" };
+  if (when === "sp_deck20") return { count: Math.min(spCount, scenario.counts.spDeck20 ?? 0), label: "デッキ20枚SP" };
   if (when in lessonAllAttr) {
     const attr = lessonAllAttr[when];
     if (attr === main) return { count: spCount + normalCount, label: "主力レッスン" };
@@ -158,8 +158,10 @@ function triggerInfo(when: ModifierTrigger, main: number, scenario: Scenario, ct
   if (when === "card_upgrade_active") {
     return { count: ctx?.plan === "logic" ? Math.round(cardUpgrade / 3) : Math.round(cardUpgrade * 2 / 3), label: "Aカード強化" };
   }
-  if (when === "delete_mental") return { count: Math.ceil(delCount / 2), label: "Mカード削除" };
-  if (when === "delete_active") return { count: Math.ceil(delCount / 2), label: "Aカード削除" };
+  // Split one shared deletion budget. Assign an odd remainder by plan.
+  const mentalDeletes = ctx?.plan === "logic" ? Math.ceil(delCount / 2) : Math.floor(delCount / 2);
+  if (when === "delete_mental") return { count: mentalDeletes, label: "Mカード削除" };
+  if (when === "delete_active") return { count: delCount - mentalDeletes, label: "Aカード削除" };
   if (when in actions) {
     return { count: scenario.counts[when as Action] ?? 0, label: actions[when as Action] };
   }

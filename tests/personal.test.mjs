@@ -244,3 +244,18 @@ test("v0.6.1 想定SP回数でSP終了時上昇がスケールし、全体探索
   const setOf = d => [...d.own.map(c => c.id), d.helper.id].sort().join("/");
   assert.notEqual(setOf(fullQual.decks[0]), setOf(fullFin.decks[0]), "目標切替（選抜安定 vs 本戦高評価）で1位編成が変わる");
 });
+
+test("旧6要素マスターでもDa・ViのSP効果を正しい属性で採点する", () => {
+  const pool = Array.from({ length: 6 }, (_, i) => ({
+    id: "test" + i, plan: "any", type: "Da", caps: [1, 2, 3, 4, 5], max: 5,
+    changes: i ? [] : [[1, "sp", [1, 10, 2, 20, 3, 30]]], modifiers: [],
+  }));
+  for (const main of [1, 2]) {
+    const idol = { id: "test-idol", main, plan: "logic", trainingMax: 6, awakeningMax: 4, training: [], awakening: [] };
+    installPersonal({ version: "old", images: {}, cards: pool, idols: [idol] });
+    const fixed = pool.slice(0, 5).map(c => c.id);
+    const input = { ...toInput(initialProfile()), training: 0, awakening: 0, fixed,
+      owned: Object.fromEntries(fixed.map(id => [id, 1])), helperPool: { test5: 1 } };
+    assert.deepEqual(search(input).decks[0].after, [main + 1, (main + 1) * 10, 0, 0]);
+  }
+});
