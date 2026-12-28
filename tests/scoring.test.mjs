@@ -64,7 +64,7 @@ test("v0.6 旧採点と混在せず通信なしでWorkerの順位と根拠を再
   const input = toInput(p);
   const expected = search(input);
   assert.deepEqual(expected.decks.map(d => [d.helper.id,d.total]),[["H1",15.8],["H2",15],["H3",14.8]]);
-  assert.equal(expected.decks[0].logicVersion,"hif-0.6.1");
+  assert.equal(expected.decks[0].logicVersion,"hif-0.6.2");
   const oldFetch = globalThis.fetch;
   globalThis.fetch = () => assert.fail("外部通信");
   let response;

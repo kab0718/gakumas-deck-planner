@@ -63,11 +63,13 @@ test("個人用マスターと独立した調査結果の照合", {skip: !exists
       const out = search(input);
       assert.equal(out.count,3);
       const latest = search({...input,legacy:false});
-      const [gainWeight,spWeight] = r.goal==="qualifier_stable" ? [6,6] : [9,5];
-      const reference06 = r.ranking.map(row=>({
-        id:row.id,basic:gainWeight*Math.min(68,row.postLesson)/68 + spWeight*Math.min(800,row.spPermil)/800,
-      })).sort((a,b)=>b.basic-a.basic || a.id.localeCompare(b.id));
-      assert.deepEqual(latest.decks.map(d=>({id:d.helper.id,basic:d.basic})),reference06);
+      const [gainWeight,spWeight,growthWeight] = r.goal==="qualifier_stable" ? [6,6,3] : [9,5,6];
+      for (const deck of latest.decks) {
+        const expectedBasic = gainWeight*Math.min(68,deck.after[0])/68 +
+          spWeight*Math.min(800,deck.after[1])/800 + growthWeight*Math.min(300,deck.after[2])/300;
+        assert.ok(Math.abs(deck.basic - expectedBasic) < 1e-9);
+      }
+      assert.ok(latest.decks[0].basic >= latest.decks[1].basic && latest.decks[1].basic >= latest.decks[2].basic);
       for (const [i,deck] of out.decks.entries()) {
         const expected = r.ranking[i];
         assert.equal(deck.helper.id,expected.id);
@@ -168,4 +170,18 @@ test("v0.6.1 想定SP回数でSP終了時上昇がスケールし、全体探索
   assert.equal(uniqueSets.size, 3);
   const top1Types = [...full.decks[0].own, full.decks[0].helper].map(c => cardFor(c.id).type);
   assert.ok(top1Types.every(t => t === "Da" || t === "アシスト"));
+
+  // Issue #14: Lesson Bonus (incl. 3凸 growth delta), SP-end stamina recovery, and countRaw=0 mapped actions
+  const awake2 = search({ ...baseInput, awakening: 2 }).decks[0];
+  const awake3 = search({ ...baseInput, awakening: 3 }).decks[0];
+  assert.ok(awake3.after[2] > awake2.after[2], "3凸の成長率上昇が通常時レッスンボーナス軸に反映される");
+  const spStamCard = cards.find(c => eligible(c, idol.id) && c.modifiers.some(m => m[2] === "sp_da" && m[4][3] > 0));
+  assert.ok(spStamCard, "Da SP終了時体力回復カードが存在する");
+  const stamDeck = search({
+    ...baseInput,
+    owned: Object.fromEntries([spStamCard, ...filler.slice(0, 4)].map(c => [c.id, c.max])),
+    fixed: [spStamCard.id, ...filler.slice(0, 4).map(c => c.id)],
+    scenario: { ...defaults, spLessons: 4 },
+  }).decks[0];
+  assert.ok(stamDeck.after[2] >= 20, "SP終了時体力回復が想定SP回数ぶん体力支援に反映される");
 });

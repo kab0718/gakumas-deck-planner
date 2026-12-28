@@ -29,6 +29,19 @@ test("条件と上限を守り、解放段階が変わると前の効果を破�
   assert.equal(spMultiplier(undefined),1);
   assert.equal(spMultiplier(legacyScenario),1);
   assert.equal(spMultiplier(defaults),4);
+
+  // Issue #14: limit=-1 (unlimited assumption) and SP-end stamina triggers
+  const p1Rows = [
+    [1, "u", "shop", -1, [0, 14, 0, 0]],
+    [1, "s1", "sp_end", -1, [0, 0, 0, 4]],
+    [1, "s2", "sp_da", -1, [0, 0, 0, 7]],
+    [1, "s3", "sp_vo", -1, [0, 0, 0, 7]],
+  ];
+  const p1Scen = { ...defaults, spLessons: 4, counts: { ...defaults.counts, shop: 3 } };
+  assert.deepEqual(
+    extraEffects(p1Rows, 50, 1, p1Scen).map(r => [r[1], r[2]]),
+    [["相談開始×3", [42, 0, 0]], ["SP終了×4", [0, 0, 16]], ["主力SP終了×4", [0, 0, 28]]],
+  );
 });
 
 test("特訓・才能開花のステータス差分をそれぞれの系列だけで累積", () => {

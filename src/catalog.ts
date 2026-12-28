@@ -69,15 +69,18 @@ export function installPersonal(data: PersonalData) {
   idols = data.idols;
   catalog.clear();
   for (const card of cards) catalog.set(card.id, card);
-  axes = ["SP終了時", "SP補正"];
-  targets = [68, 800];
+  axes = ["SP終了時", "SP補正", "レッスンボーナス"];
+  targets = [68, 800, 300];
   weights = { qualifier_stable: [25,25], final_high: [35,20] };
 }
 
 export function forIdol(rows: Change[], idolId: string): Change[] {
   const main = idolFor(idolId).main;
   if (main === undefined) return rows;
-  return rows.map(([lv, slot, values]) => [lv, slot, values.slice(main*2, main*2+2)]);
+  return rows.map(([lv, slot, values]) => [
+    lv, slot,
+    values.length >= 9 ? values.slice(main*3, main*3+3) : [...values.slice(main*2, main*2+2), 0],
+  ]);
 }
 
 export const displayName = (id: string) => personal ? cardFor(id).name : id;

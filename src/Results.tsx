@@ -6,12 +6,13 @@ import { errors, type Deck, type Result } from "./planner.ts";
 import { toInput, type Profile, type Selection } from "./profile.ts";
 import { Cover, Level } from "./ui.tsx";
 
-const value = (n: number, i: number) => i === 1 ? n / 10 + "%" : String(n);
+const isPercentAxis = (axis: string) => axis === "SP補正" || axis === "レッスンボーナス";
+const value = (n: number, axis: string) => isPercentAxis(axis) ? n / 10 + "%" : String(n);
 const points = (n: number) => String(Number(n.toFixed(4)));
 
 function effectText(rows: Change[], axes: string[]) {
   return rows.filter(row => row[2].some(Boolean)).map(([lv,slot, vector]) => "Lv" + lv + "〜 " + (slot.includes("×") ? slot+" " : "") +
-    vector.map((n,i) => n && axes[i] + " +" + value(n,i)).filter(Boolean).join("・")).join(" / ") || "対象項目の加算なし";
+    vector.map((n,i) => n && axes[i] + " +" + value(n,axes[i])).filter(Boolean).join("・")).join(" / ") || "対象項目の加算なし";
 }
 
 function condition(r: Requirement) {
@@ -26,7 +27,7 @@ function Breakdown({ deck, selection }: { deck: Deck; selection: Selection }) {
     <table>
       <thead><tr><th>評価項目</th><th>自前</th><th>6枚</th><th>目標</th><th>得点 / 配点</th></tr></thead>
       <tbody>{axes.map((axis,i) => <tr key={axis}><th>{axis}</th>
-        <td>{value(deck.before[i],i)}</td><td>{value(deck.after[i],i)}</td><td>{value(targets[i],i)}</td>
+        <td>{value(deck.before[i],axis)}</td><td>{value(deck.after[i],axis)}</td><td>{value(targets[i],axis)}</td>
         <td>{points(deck.points[i])} / {weights[i]}</td></tr>)}</tbody>
     </table>
     <p>基本点 {points(deck.basic)}点 ・ 攻略補正 {deck.bonus > 0 ? "+" : ""}{deck.bonus}点 ・ 目標を超えた分は加点しません。</p>
@@ -40,7 +41,7 @@ function Breakdown({ deck, selection }: { deck: Deck; selection: Selection }) {
         {source.title} ・ {source.position} ・ {delta ? condition(source) : (source.direction==="caution" ? "注意" : "推奨")+"　"+source.reason}</a>)}
     </div>)}
     <p>特訓・才能開花の効果　{[...deck.training,...deck.awakening].map(([n,,v]) =>
-      n+"段階 "+v.map((amount,i) => amount && axes[i]+" +"+value(amount,i)).filter(Boolean).join("・")).join(" / ") || "未解放"}</p>
+      n+"段階 "+v.map((amount,i) => amount && axes[i]+" +"+value(amount,axes[i])).filter(Boolean).join("・")).join(" / ") || "未解放"}</p>
     {deck.own.map(c => <div key={c.id}>{displayName(c.id)}　{effectText(c.effects,axes)}</div>)}
     <div>助っ人 {displayName(deck.helper.id)}　{effectText(deck.helper.effects,axes)}</div>
     <div>助っ人の解放段階　{effectText(forIdol(cardFor(deck.helper.id).changes, selection.idolId),axes)}</div>
@@ -54,13 +55,13 @@ function Reason({ deck, first }: { deck: Deck; first: Deck }) {
   const changes = axes.flatMap((axis, i) => {
     const before = deck.before[i], after = deck.after[i];
     if (before === after) return [];
-    return [axis + " " + value(before,i) + " → " + value(after,i) +
+    return [axis + " " + value(before,axis) + " → " + value(after,axis) +
       (before >= targets[i] ? "（加点なし）" : after >= targets[i] ? "（目標達成）" : "")];
   });
   const lost = axes.flatMap((axis,i) => first.after[i] > deck.after[i] ?
-    [axis+" −"+value(first.after[i]-deck.after[i], i)] : []);
+    [axis+" −"+value(first.after[i]-deck.after[i], axis)] : []);
   const gains = axes.flatMap((axis,i) => deck.after[i] > first.after[i] ?
-    [axis+" ＋"+value(deck.after[i]-first.after[i], i)] : []);
+    [axis+" ＋"+value(deck.after[i]-first.after[i], axis)] : []);
   const missing = first.claims.filter(c => c.delta > 0 &&
     !deck.claims.some(d => d.delta > 0 && d.rule.sourceId === c.rule.sourceId));
   return <>
@@ -132,7 +133,7 @@ export function Results({ profile, knowledge, select, edit }: Props) {
       {result && <small>{result.count.toLocaleString("ja-JP")}通りを比較</small>}</div>
     <p className="context">{idol.person}「{idol.title}」・ 特訓{input.training ?? "未設定"} ・
       {input.awakening === null ? " 凸未設定" : " "+input.awakening+"凸"} ・ {goals[s.goal]}</p>
-    {personal && <p className="partial-note"><b>部分評価 ・ {idol.focus.split("主力 ")[1]}</b>　{s.scenario ? "主力加算・SP補正・体力支援を指定条件で試算。プラン相性とH.I.F固有効果は未評価です。" : "SP補正とSPレッスン終了時の上昇量のみ。総合評価は未対応です。"}</p>}
+    {personal && <p className="partial-note"><b>部分評価 ・ {idol.focus.split("主力 ")[1]}</b>　{s.scenario ? "主力加算（SP終了時・レッスンボーナス換算含む）・SP補正・体力支援（SP回復含む）を指定条件で試算。プラン相性とH.I.F固有効果は未評価です。" : "SP補正・SP終了時上昇・レッスンボーナスのみ。体力・行動・プラン相性・H.I.F固有効果は未評価です。"}</p>}
     {!current && <p role="status">再計算中… <button onClick={() => {
       worker.current?.terminate();
       worker.current = null;
