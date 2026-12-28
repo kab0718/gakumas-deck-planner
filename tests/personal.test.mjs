@@ -1,0 +1,134 @@
+import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { test } from "node:test";
+import { readPersonal } from "../scripts/personal.mjs";
+import { cards, idols, installPersonal, forIdol, cardFor, eligible } from "../src/catalog.ts";
+import { active, search } from "../src/planner.ts";
+import { initialProfile, load, save, storageKey, toInput } from "../src/profile.ts";
+import { bestTeams } from "../src/partial.ts";
+
+test("2項目の探索と単純な全探索で同点順、件数、1〜3位が一致", () => {
+  for (const needed of [1,2,3,4,5]) {
+    for (const base of [[0,0],[55,700],[80,900]]) {
+      const options = Array.from({length:10}, (_,n) => ({
+        id: String(n), own: n < 9 ? [n%4*7,n%3*100] : undefined,
+        helper: n%3 ? [n%2*13,n%4*75] : undefined,
+      }));
+      const all = [];
+      for (let mask=0;mask<512;mask++) {
+        const own = options.filter((_,n) => mask & (1<<n));
+        if (own.length !== needed) continue;
+        for (const c of options) {
+          if (!c.helper || own.includes(c)) continue;
+          const [gain,sp] = base.map((b,i) => own.reduce((sum,o) => sum+o.own[i], b+c.helper[i]));
+          const total = Math.min(gain,68)*25/68+Math.min(sp,800)*25/800;
+          all.push({ids:own.map(o => o.id),helper:c.id,total});
+        }
+      }
+      all.sort((a,b) => b.total-a.total || a.ids.join("").localeCompare(b.ids.join("")) || a.helper.localeCompare(b.helper));
+      const expected = all.slice(0,3).map(({ids,helper}) => ({ids,helper}));
+      assert.deepEqual(bestTeams(options,needed,base,[68,800],[25,25]),{count:all.length,top:expected});
+    }
+  }
+});
+
+const root = resolve(import.meta.dirname,"../..");
+const reference = resolve(root,"gakumas-research/recent-results.json");
+test("個人用マスターと独立した調査結果の照合", {skip: !existsSync(reference)}, async t => {
+  const data = readPersonal(root);
+  const {revision,results} = JSON.parse(readFileSync(reference,"utf8"));
+  assert.equal(data.version,revision);
+  installPersonal(data);
+  assert.equal(cards.length,222);
+  assert.equal(idols.length,167);
+  assert.equal(results.length,56);
+
+  await t.test("個人用の初期所持は0枚、未設定段階を保持しサンプルを保護", () => {
+    const store = new Map([[storageKey,"sample"]]);
+    const profile = initialProfile();
+    assert.deepEqual(profile.owned,{});
+    assert.equal(toInput(profile).training,null);
+    assert.equal(Object.keys(toInput(profile).helperPool).length,222);
+    profile.owned[cards[0].id] = {level:30};
+    save({setItem:(k,v) => store.set(k,v)},profile);
+    assert.equal(store.get(storageKey),"sample");
+    assert.deepEqual(load({getItem:k => store.get(k)}),profile);
+  });
+  await t.test("7種類×4育成段階×2目標でSP・上昇量・順位と部分点を照合", () => {
+    for (const r of results) {
+      const levels = items => Object.fromEntries(items.map(c=>[c.id,c.lv]));
+      const input = { legacy:true, ...toInput(initialProfile()), idolId:r.id, training:r.training, awakening:r.awakening,
+        goal:r.goal, owned:levels(r.owned), fixed:r.owned.map(c=>c.id), helperPool:levels(r.ranking) };
+      const out = search(input);
+      assert.equal(out.count,3);
+      const latest = search({...input,legacy:false});
+      const [gainWeight,spWeight] = r.goal==="qualifier_stable" ? [6,6] : [9,5];
+      const reference06 = r.ranking.map(row=>({
+        id:row.id,basic:gainWeight*Math.min(68,row.postLesson)/68 + spWeight*Math.min(800,row.spPermil)/800,
+      })).sort((a,b)=>b.basic-a.basic || a.id.localeCompare(b.id));
+      assert.deepEqual(latest.decks.map(d=>({id:d.helper.id,basic:d.basic})),reference06);
+      for (const [i,deck] of out.decks.entries()) {
+        const expected = r.ranking[i];
+        assert.equal(deck.helper.id,expected.id);
+        assert.deepEqual(deck.after,[expected.postLesson,expected.spPermil]);
+        assert.ok(Math.abs(deck.total-expected.diagnostic)<1e-9);
+        assert.ok(deck.unevaluated.length);
+      }
+    }
+  });
+  await t.test("体当たりのラブコールはLv30で10.5%、Lv31で21%", () => {
+    const card = cards.find(c => c.name === "体当たりのラブコール");
+    const vi = idols.find(i=>i.main === 2);
+    const sp = lv => active(forIdol(card.changes,vi.id),lv).reduce((s,row)=>s+row[2][1],0);
+    assert.deepEqual([sp(30),sp(31)], [105,210]);
+  });
+  await t.test("222枚所持で各プランの合法な6枚を重複なく返す", () => {
+    for (const plan of ["sense","logic","anomaly"]) {
+      const p = initialProfile();
+      const idol = idols.find(i => i.plan === plan);
+      p.lastSelection.idolId = idol.id;
+      p.idolStates[idol.id] = { training: 6, awakening: 3 };
+      p.owned = Object.fromEntries(cards.map(c => [c.id,{level:c.max}]));
+      const out = search(toInput(p));
+      const n = cards.filter(c=>eligible(c,idol.id)).length;
+      assert.equal(out.count,n*(n-1)*(n-2)*(n-3)*(n-4)*(n-5)/120);
+      assert.equal(out.decks.length,3);
+      for (const deck of out.decks) {
+        const ids = [...deck.own,deck.helper].map(c=>c.id);
+        assert.equal(new Set(ids).size,6);
+        assert.ok(ids.every(id=>eligible(cardFor(id),idol.id)));
+      }
+    }
+  });
+});
+
+test("3軸・攻略補正ありの集約探索を自前5枚の全組み合わせと照合", {skip: !existsSync(reference)}, async () => {
+  const {defaults} = await import("../src/scenario.ts");
+  const data = readPersonal(root);
+  installPersonal(data);
+  const r = JSON.parse(readFileSync(reference,"utf8")).results[0];
+  const hand = [...r.owned,...r.ranking];
+  const rules = hand.map((c,n) => ({status:"approved", modeId:"hif", planId:r.plan,
+    goal:r.goal, slot:n%2 ? "helper":"owned", cardId:c.id, minLevel:1,
+    direction:n%3 ? "recommend":"caution", reason:c.id}));
+  rules.push({...rules[0],slot:"owned",direction:"recommend",reason:"pair",
+    partner:{slot:"helper",cardId:hand[7].id,minLevel:1}});
+  const input = { ...toInput(initialProfile(),{master:data.version,version:3,rules}),
+    idolId:r.id,goal:r.goal,training:6,awakening:3,
+    owned:Object.fromEntries(hand.map(c=>[c.id,c.lv])),
+    helperPool:Object.fromEntries(hand.map(c=>[c.id,cardFor(c.id).max])),
+    scenario:{...defaults,events:true,counts:{...defaults.counts,shop:1,item:4,audition:2}},
+  };
+  const all = [];
+  for (let mask=0;mask<256;mask++) {
+    const fixed = hand.filter((_,i)=>mask & (1<<i)).map(c=>c.id);
+    if (fixed.length === 5) all.push(...search({...input,fixed}).decks);
+  }
+  const key = deck=>deck.own.map(c=>c.id).concat(deck.helper.id).join("/");
+  all.sort((a,b)=>b.total-a.total || b.basic-a.basic || key(a).localeCompare(key(b)));
+  const result = search(input);
+  assert.equal(result.count,168);
+  assert.deepEqual(result.decks.map(key),all.slice(0,3).map(key));
+  assert.deepEqual(result.decks.map(d=>d.total),all.slice(0,3).map(d=>d.total));
+});

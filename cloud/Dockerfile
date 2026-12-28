@@ -1,0 +1,10 @@
+FROM node:24-bookworm-slim
+WORKDIR /app
+COPY package*.json ./
+RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+COPY server.mjs iap.mjs data.mjs mock.mjs ./
+COPY shared/backend/syncCore.ts shared/backend/
+COPY shared/src/sync.ts shared/src/
+COPY public/ public/
+USER node
+CMD ["node", "server.mjs"]

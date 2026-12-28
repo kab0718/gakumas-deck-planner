@@ -1,0 +1,290 @@
+import { terminal, persist, warning } from "./terminal.ts";
+import { SyncPanel } from "./SyncPanel.tsx";
+import { Imports } from "./Imports.tsx";
+import { KnowledgePanel } from "./KnowledgePanel.tsx";
+import { validKnowledge, type Knowledge } from "./knowledge.ts";
+import { cacheEdition, cachedEdition, deleteEdition } from "./cache.ts";
+import { useEffect, useRef, useState } from "react";
+import { cardFor, cards, eligible, goals, idolFor, idols, plans, personal, displayName, type Goal } from "./catalog.ts";
+import { validate, load, initialProfile, type Profile, type Selection } from "./profile.ts";
+import { ScenarioPanel, Stats } from "./Scenario.tsx";
+import { Inventory } from "./Inventory.tsx";
+import { Results } from "./Results.tsx";
+import { Cover, Icon, Level, Thumbnail } from "./ui.tsx";
+import "./app.css";
+
+function readProfile() {
+  try {
+    const profile = terminal()?.profile ?? load(window.localStorage);
+    return { profile, locked: false };
+  } catch {
+    return { profile: initialProfile(), locked: true };
+  }
+}
+
+function Backup({ profile, knowledge, restore, apply }: { profile: Profile; knowledge?: Knowledge;
+  apply: (k: Knowledge) => Promise<void>;
+  restore: (p: Profile, k?: Knowledge) => Promise<void> }) {
+  const [imported,setImported] = useState<Knowledge>();
+  const [pending, setPending] = useState<Profile>();
+  const [error, setError] = useState("");
+  const diff = (next: Profile) => {
+    const ids = new Set([...Object.keys(next.owned), ...Object.keys(profile.owned)]);
+    return [...ids].filter(id => next.owned[id]?.level !== profile.owned[id]?.level ||
+      next.owned[id]?.limitBreak !== profile.owned[id]?.limitBreak);
+  };
+  return <main className="backup"><h1>保存と復元</h1>
+    <Imports apply={apply}/>
+    <div className="sheet">
+      <h2>このブラウザの入力</h2>
+      <p>手持ち {Object.keys(profile.owned).length}枚 ・ Pアイドル {Object.keys(profile.idolStates).length}種類 ・ {profile.masterVersion.slice(0,12)}</p>
+      <a className="primary" download={personal ? "gakumas-personal.json" : "gakumas-hif-profile.json"}
+        href={"data:application/json;charset=utf-8,"+encodeURIComponent(JSON.stringify({ ...profile, knowledgeKey: undefined, knowledge, sync:terminal()?.sync },null,2))}>JSONを書き出す</a>
+      <hr/>
+      <h2>バックアップを読み込む</h2>
+      <p>手持ち、育成状態、編成条件、承認済みメモをこの端末だけに復元します。{personal && "同期は停止し、再開前に差分を確認します。"}</p>
+      <input type="file" accept=".json,application/json" aria-label="バックアップ" onChange={async e => {
+        const file = e.target.files?.[0];
+        setPending(undefined);
+        setError("");
+        e.target.value = "";
+        if (!file) return;
+        try {
+          const { knowledge: edition, knowledgeKey: ignored, sync: ignoredSync, ...input } = JSON.parse(await file.text());
+          validate(input);
+          if (edition !== undefined && !validKnowledge(edition)) throw Error();
+          setImported(edition);
+          setPending(input);
+        }
+        catch { setError("形式、版、ID、値を確認してください。現在の保存内容は変更していません。"); }
+      }}/>
+      {error && <p role="alert">{error}</p>}
+      {pending && <div className="notice">
+        <p>変更対象 {diff(pending).length}枚（{diff(pending).join("、") || "変更なし"}）・ 復元後の所持 {Object.keys(pending.owned).length}枚</p>
+        <p>Pアイドル {Object.keys(pending.idolStates).length}種類 ・ {idolFor(pending.lastSelection.idolId).title} ・ {goals[pending.lastSelection.goal]}</p>
+        <p>育成状態 {JSON.stringify(pending.idolStates) === JSON.stringify(profile.idolStates) ? "変更なし" : "変更あり"} ・
+          編成条件 {JSON.stringify(pending.lastSelection) === JSON.stringify(profile.lastSelection) ? "変更なし" : "変更あり"}</p>
+        <p>攻略情報　{knowledge?.rules.length ?? 0}件 → {imported?.rules.length ?? 0}件（サーバーの承認履歴は変更しません）</p>
+        <button onClick={() => setPending(undefined)}>キャンセル</button>
+        <button className="primary" onClick={() => restore(pending,imported).catch(() => setError("復元できません。現在の入力内容や空き容量を確認してから再試行してください。"))}>現在の保存内容を置き換える</button>
+      </div>}
+    </div>
+  </main>;
+}
+
+const tabs = ["編成を探す","手持ち","保存と復元","攻略情報"] as const;
+export function App() {
+  const [initial] = useState(readProfile);
+  const [restores,setRestores] = useState(0);
+  const latest = useRef(initial.profile);
+  const [knowledge,setKnowledge] = useState<Knowledge>();
+  const [cacheWarning,setCacheWarning] = useState("");
+  useEffect(() => {
+    const key = initial.profile.knowledgeKey;
+    if (!key) return;
+    let live = true;
+    const stillCurrent = () => live && latest.current.knowledgeKey === key;
+    cachedEdition(key).then(edition => { if (stillCurrent()) setKnowledge(edition); })
+      .catch(() => { if (stillCurrent()) setCacheWarning("攻略情報を復元できないため補正なしで表示しています。攻略情報から再取得できます。"); });
+    return () => { live = false; };
+  },[initial]);
+  const [profile, setProfile] = useState(initial.profile);
+  const [locked, setLocked] = useState(initial.locked);
+  const [error, setError] = useState("");
+  const [saved, setSaved] = useState(false);
+  const [tab, setTab] = useState<typeof tabs[number]>(personal && !Object.keys(profile.owned).length ? "手持ち" : tabs[0]);
+  const team = profile.lastSelection.comparedTeam;
+  const s = profile.lastSelection;
+  const idol = idolFor(s.idolId);
+  const stages = profile.idolStates[idol.id];
+  const fixed = team ?? s.fixed;
+
+  async function commitEdition(next: Profile, edition?: Knowledge, restore = false) {
+    if (locked && !restore) throw Error("先に保存データを復元してください。");
+    const knowledgeKey = edition ? await cacheEdition(edition) : undefined;
+    // A request from the knowledge tab can finish after the user edits the inventory.
+    if (restore ? latest.current !== profile : latest.current.knowledgeKey !== profile.knowledgeKey)
+      throw Error("保存内容が変更されました。最新の状態を確認してください。");
+    const previousKey = latest.current.knowledgeKey;
+    const updated = { ...(restore ? next : latest.current), knowledgeKey };
+    const before=latest.current;
+    await persist(updated,restore ? null : undefined);
+    if (latest.current!==before) throw Error("保存中に入力が変わりました。");
+    latest.current = updated;
+    if (!terminal() && previousKey && previousKey !== knowledgeKey) void deleteEdition(previousKey).catch(() => {});
+    setKnowledge(edition && { master:edition.master, version:edition.version, rules:edition.rules });
+    setProfile(updated);
+    setCacheWarning("");
+    setError("");
+    setLocked(false);
+    setSaved(true);
+    if (restore) {
+      setRestores(v=>v+1);
+      navigate(tabs[0]);
+    }
+  }
+  async function update(next: Profile) {
+    latest.current = next;
+    setProfile(next);
+    if (locked) return;
+    setSaved(false);
+    try {
+      await persist(next);
+      if (latest.current!==next) return;
+      setSaved(true);
+      setError("");
+    } catch {
+      if (latest.current===next)
+        setError("保存できませんでした。空き容量とブラウザの設定を確認してください。直前の保存内容は保持しています。");
+    }
+  }
+
+  function navigate(next: typeof tab) {
+    setTab(next);
+    window.scrollTo(0,0);
+  }
+  const select = (patch: Partial<Selection>) => {
+    update({ ...profile, lastSelection: { ...s, ...patch } });
+  };
+  function switchIdol(id: string) {
+    update({ ...profile, lastSelection: { ...s, idolId: id, comparedTeam: undefined }, idolStates: {
+      ...profile.idolStates, [id]: profile.idolStates[id] ?? { training: null, awakening: null },
+    } });
+  }
+
+  return <>
+    <header>
+      <div className="bar">
+        <div className="brand"><span><Icon name="deck"/></span>学マス編成プランナー</div>
+        <nav>{tabs.filter(t => import.meta.env.DEV || t !== "攻略情報").map(t => <button key={t} aria-current={t === tab ? "page" : undefined} onClick={() => navigate(t)}>
+          {t}{t === "手持ち" && <small>{Object.keys(profile.owned).length}</small>}</button>)}</nav>
+        {import.meta.env.MODE !== "cloud" && <a href="?spec" target="_blank" rel="noreferrer"><Icon name="book"/>仕様書</a>}
+      </div>
+    </header>
+    <div className={personal ? "shell personal" : "shell"}>
+      <div className="meta"><span>{import.meta.env.MODE==="cloud" && terminal() && <img src="/api/images/sample.svg" alt="" width="16" height="16"/>} H.I.F　/　{personal ? "個人用 ・ 調査版 "+personal.date : "検証用の架空データ"}</span>
+        <span role="status">{locked || error ? "未保存" : saved ? <><Icon name="check"/>端末に保存済み</> : "この端末に自動保存"}</span>
+      </div>
+      {warning && <p className="notice" role="alert">{warning} <button onClick={()=>location.reload()}>再試行</button></p>}
+      {(import.meta.env.MODE === "cloud" || (import.meta.env.DEV && import.meta.env.MODE === "rehearsal")) && terminal() && !locked && !error &&
+        <SyncPanel key={restores} profile={profile} commit={async (next,base)=>{
+          const before=latest.current;
+          await persist(next,base);
+          if (latest.current!==before) return;
+          latest.current=next;
+          setProfile(next);
+          setSaved(true);
+        }}/>}
+      {locked && <p className="notice" role="alert">保存データを読み込めません。元の値を保護するため自動保存を停止し、初期状態で表示しています。「保存と復元」から正常なバックアップを読み込めます。</p>}
+      {error && <p className="notice" role="alert">{error} <button onClick={() => update(profile)}>再試行</button></p>}
+      {cacheWarning && <p className="notice">{cacheWarning}</p>}
+      {import.meta.env.DEV && tab === "攻略情報" ? <KnowledgePanel current={knowledge} selection={s} apply={data => commitEdition(profile,data)}/> :
+        tab === "保存と復元" ? <Backup profile={profile} knowledge={knowledge} apply={k=>commitEdition(profile,k)} restore={(p,k) => commitEdition(p,k,true)}/> :
+        tab === "手持ち" ? <Inventory profile={profile} update={update} done={() => navigate(tabs[0])}/> :
+        <main className="planner">
+          <aside className="sheet">
+            <h1><Icon name="tune"/>編成条件</h1>
+            <fieldset>
+              <legend>H.I.Fの目標</legend>
+              <div className="toggle">{(Object.keys(goals) as Goal[]).map(goal =>
+                <button key={goal} aria-pressed={s.goal === goal} onClick={() => select({ goal })}>{goals[goal]}</button>)}</div>
+              <small>{s.scenario ? (s.goal === "qualifier_stable" ? "主力6点・SP6点・体力7点で比較" : "主力9点・SP5点・体力3点で比較") : personal ? (s.goal === "qualifier_stable" ? "SP補正とSP終了時の上昇量を同じ比重で比較" : "SP終了時の上昇量を重視") : s.goal === "qualifier_stable" ? "SPレッスンと体力維持を重視" : "パラメータとH.I.F固有効果を重視"}</small>
+            </fieldset>
+            <fieldset>
+              <legend>Pアイドル</legend>
+              {personal && <div className="portrait"><Thumbnail key={idol.id} id={idol.id} name={idol.person+"「"+idol.title+"」"}/>
+                <span><b>{idol.person}</b><small>{idol.rarity} ・ {idol.title}</small></span></div>}
+              <select aria-label="アイドル名" value={idol.person} onChange={e => switchIdol(idols.find(i => i.person === e.target.value)!.id)}>
+                {[...new Set(idols.map(i => i.person))].map(person => <option key={person}>{person}</option>)}
+              </select>
+              <select aria-label="楽曲" value={idol.id} onChange={e => switchIdol(e.target.value)}>
+                {idols.filter(i => i.person === idol.person).map(i => <option key={i.id} value={i.id}>{i.rarity ? i.rarity+"　" : ""}{i.title}</option>)}
+              </select>
+              <small>{plans[idol.plan]}　/　{idol.focus}</small>
+              <div className="stages">
+                {(["training","awakening"] as const).map(field => <label key={field}>{field === "training" ? "特訓" : "才能開花"}
+                  <select value={stages[field] ?? ""} onChange={e => update({ ...profile, idolStates: {
+                    ...profile.idolStates, [idol.id]: { ...stages, [field]: e.target.value === "" ? null : Number(e.target.value) },
+                  } })}>
+                    <option value="">未設定</option>
+                    {Array.from({ length: idol[field === "training" ? "trainingMax" : "awakeningMax"] + 1 }, (_,n) =>
+                      <option value={n} key={n}>{n}{field === "training" ? "段階" : "凸"}</option>)}
+                  </select>
+                </label>)}
+              </div>
+              <Stats idol={idol} stages={stages}/>
+            </fieldset>
+            <fieldset>
+              <legend>助っ人</legend>
+              <select aria-label="助っ人指定" value={s.helperId ?? ""} onChange={e => select({ helperId: e.target.value || null })}>
+                <option value="">おすすめを探す</option>
+                {(() => {
+                  const option = (c: typeof cards[number], disabled: boolean) =>
+                    <option key={c.id} value={c.id} disabled={disabled}>{personal ? c.rarity+" "+c.type : c.id}　{c.name}</option>;
+                  const matching = cards.filter(c => eligible(c, idol.id));
+                  const other = cards.filter(c => !eligible(c, idol.id));
+                  return <>
+                    <optgroup label="このプランで使用可能">{matching.map(c => option(c, s.excludeHelpers.includes(c.id)))}</optgroup>
+                    {other.length > 0 && <optgroup label="プラン外">{other.map(c => option(c, true))}</optgroup>}
+                  </>;
+                })()}
+              </select>
+              {s.helperId ? (() => {
+                const helperCard = cardFor(s.helperId);
+                const helperLevel = s.helperLevels[s.helperId] ?? helperCard.caps[s.helperBreaks?.[s.helperId] ?? 4];
+                return <>
+                  <Level key={s.helperId} label="指定助っ人のLv" value={helperLevel}
+                    max={helperCard.caps[s.helperBreaks?.[s.helperId] ?? 4]} onChange={lv => select({ helperLevels: { ...s.helperLevels, [s.helperId!]: lv } })}/>
+                  <label>指定助っ人の上限解放
+                    <select value={s.helperBreaks?.[s.helperId] ?? ""} onChange={e => {
+                      const helperBreaks = { ...s.helperBreaks };
+                      if (e.target.value === "") delete helperBreaks[s.helperId!];
+                      else helperBreaks[s.helperId!] = Number(e.target.value);
+                      select({ helperBreaks, helperLevels: { ...s.helperLevels, [s.helperId!]: helperLevel } });
+                    }}>
+                      <option value="">未入力</option>
+                      {helperCard.caps.map((cap,n) => <option key={n} value={n} disabled={cap < helperLevel}>{n}凸</option>)}
+                    </select>
+                  </label>
+                </>;
+              })() :
+                !personal && <select aria-label="助っ人候補の範囲" value={s.samplePool ? "sample" : "all"} onChange={e => select({ samplePool: e.target.value === "sample" })}>
+                  <option value="sample">検証例の3枚</option><option value="all">全サポカから探す</option>
+                </select>}
+              <small>Lvは入力後にEnterか欄外のタップで反映します。手持ちのLvは変わりません。</small>
+              {s.excludeHelpers.map(id => <button className="link" key={id} onClick={() =>
+                select({ excludeHelpers: s.excludeHelpers.filter(key => key !== id) })}>{displayName(id)} の除外を解除</button>)}
+            </fieldset>
+          </aside>
+          <div className="workspace">
+            <div className="heading">
+              <h2>自前のサポカ <small>{fixed.length} / 5枚</small></h2>
+              <button className="link" onClick={() => navigate("手持ち")}><Icon name="edit"/>手持ちを編集</button>
+            </div>
+            <div className="slots">{Array.from({ length: 5 }, (_,n) => {
+              const id = fixed[n];
+              if (!id) return <button key={n} className="empty" onClick={() => navigate("手持ち")}><Icon name="plus"/>自動選択</button>;
+              const card = cardFor(id);
+              return <div className="slot" key={id}>
+                <Cover id={id}/>
+                {!team && <button aria-label={displayName(id)+" の固定を解除"} onClick={() => select({ fixed: s.fixed.filter(key => key !== id) })}><Icon name="close"/></button>}
+                <b>{card.name}</b>
+                <small>{card.rarity} ・ {card.type}<span className="slot-level">Lv{profile.owned[id].level}</span></small>
+              </div>;
+            })}</div>
+            <div className="mode">
+              {team ? <button className="link" onClick={() => select({ comparedTeam: undefined })}><Icon name="back"/>編成全体に戻る</button> :
+                <span>{fixed.length === 5 ? "自前5枚を固定して助っ人だけを比較中" : fixed.length+"枚を固定し、空き枠を手持ちから自動選択"}</span>}
+              {!team && fixed.length > 0 && <button className="link" onClick={() => select({ fixed: [] })}>固定をすべて解除</button>}
+            </div>
+            {personal && <ScenarioPanel value={s.scenario} change={scenario => select({ scenario })}/>}
+            <Results profile={profile} knowledge={knowledge} select={select} edit={() => navigate("手持ち")}/>
+          </div>
+        </main>}
+      <footer>
+        <span>{personal ? "個人用 ・ 非公式 ・ ゲーム内未照合　©Bandai Namco Entertainment Inc." : "検証用の架空データ"}</span>
+        <a href={personal ? "?sample" : "./"}>{personal ? "サンプルを開く" : "通常表示に戻る"}</a>
+      </footer>
+    </div>
+  </>;
+}

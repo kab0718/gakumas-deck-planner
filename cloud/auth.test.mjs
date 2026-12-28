@@ -1,0 +1,81 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { generateKeyPairSync, sign } from "node:crypto";
+import { once } from "node:events";
+import { readdir } from "node:fs/promises";
+import { OAuth2Client } from "google-auth-library";
+import { checkOwner } from "./iap.mjs";
+import { sampleServer } from "./server.mjs";
+
+test("IAP protects HTML, assets and sample API",async t=>{
+  const {privateKey,publicKey}=generateKeyPairSync("ec",{namedCurve:"prime256v1"});
+  const client=new OAuth2Client();
+  client.getIapPublicKeys=async()=>({pubkeys:{test:publicKey.export({type:"spki",format:"pem"})}});
+  const encode=data=>Buffer.from(JSON.stringify(data)).toString("base64url");
+  const iat=Math.floor(Date.now()/1000);
+  function token(extra={}) {
+    const data=encode({alg:"ES256",kid:"test"})+"."+encode({iat,exp:iat+600,
+      iss:"https://cloud.google.com/iap",aud:"sample",email:"owner@example.org",...extra});
+    return data+"."+sign("sha256",Buffer.from(data),{key:privateKey,dsaEncoding:"ieee-p1363"}).toString("base64url");
+  }
+  const server=sampleServer(checkOwner("owner@example.org","sample",client)).listen(0,"127.0.0.1");
+  t.after(()=>server.close());
+  await once(server,"listening");
+  const get=(path,jwt)=>fetch("http://127.0.0.1:"+server.address().port+path,{headers:{
+    "X-Gakumas":"local","X-Goog-Authenticated-User-Email":"accounts.google.com:owner@example.org",
+    ...(jwt && {"X-Goog-IAP-JWT-Assertion":jwt})}});
+  const assets=await readdir(new URL("./public/assets",import.meta.url));
+  assert.ok(assets.length);
+  for (const path of ["/","/api/sample","/assets/"+assets[0]]) {
+    for (const jwt of [undefined,token()+"bad",token({email:"other@example.org"}),token({aud:"other"}),
+      token({iss:"other"}),token({exp:iat-1})]) {
+      const res=await get(path,jwt);
+      assert.equal(res.status,403);
+      assert.equal(await res.text(),"");
+    }
+    assert.equal((await get(path,token())).status,200);
+  }
+  for (const path of ["/api/sync","/api/master/active","/__personal/catalog.json","/server.mjs"])
+    assert.equal((await get(path,token())).status,404);
+});
+
+import {createApi} from "./data.mjs";
+import {version,cards,idols} from "../src/catalog.ts";
+test("sample data, image, edition and guarded Firestore synchronization",async t=>{
+  const records=new Map();
+  const raw=JSON.stringify({version,cards,idols});
+  const db={
+    collection(name){
+      if(name==="sampleMasters") return {doc:id=>({get:async()=>({data:()=>({raw,
+        history:JSON.stringify({current:3,editions:[{id:3,rules:[]}]})})})})};
+      assert.equal(name,"sampleProfiles");
+      return {doc:id=>({collection:()=>({doc:key=>key})})};
+    },
+    runTransaction:fn=>fn({get:async()=>({docs:Array.from(records,([id,v])=>({id,data:()=>v}))}),
+      set:(key,v)=>records.set(key,v)})
+  };
+  const server=sampleServer(async jwt=>jwt==="test",createApi(db,{request:async()=>({data:"<svg/>"})}))
+    .listen(0,"127.0.0.1");
+  t.after(()=>server.close());
+  await once(server,"listening");
+  const host="127.0.0.1:"+server.address().port;
+  const get=(path,changes,headers={})=>fetch("http://"+host+"/api/"+path,{
+    method:changes?"POST":"GET",body:changes&&JSON.stringify(changes),headers:{"X-Goog-IAP-JWT-Assertion":"test",
+      "Content-Type":"application/json","X-Planner":"sync",Origin:"https://"+host,...headers}});
+  const sync="sync?master="+version;
+  for(const path of ["master/active","master/"+version,"images/sample.svg","edition/current",sync]){
+    assert.equal((await get(path,undefined,{"X-Goog-IAP-JWT-Assertion":""})).status,403);
+  }
+  assert.equal(await (await get("master/"+version)).text(),raw);
+  assert.equal((await (await get("master/active")).json()).edition,3);
+  assert.equal((await (await get("edition/current")).json()).id,3);
+  assert.equal(await (await get("images/sample.svg")).text(),"<svg/>");
+  const changes=[{key:"card:A",base:0,value:{level:2}},{key:"idol:demo-sense",base:0,value:{training:1,awakening:0}}];
+  assert.equal((await get(sync,changes,{Origin:"https://other.invalid"})).status,403);
+  assert.equal((await get(sync,changes,{"X-Planner":"","X-Gakumas":"local"})).status,403);
+  assert.equal((await get(sync,[{key:"card:unknown",base:0,value:null}])).status,422);
+  assert.equal(records.size,0);
+  assert.equal((await get(sync,changes)).status,200);
+  assert.equal((await get(sync,[{...changes[0],value:null}])).status,409);
+  assert.equal(Object.keys(await (await get(sync)).json()).length,2);
+});

@@ -1,0 +1,416 @@
+import { validConditions } from "../src/conditions.ts";
+import type { Rule } from "../src/knowledge.ts";
+
+type Memo = Omit<Rule,"status"|"checkedAt"|"sourceId">;
+type Source = { id:number; url:string; title:string; goal:Rule["goal"]; kind:string; status:string;
+  lastCheckedAt?:string; lastAppliedAt?:string; fingerprint?:string; errorKind?:string; error?:string };
+type Draft = { id:number; requestKey:string; rule:Memo & {sourceId?:string}; status:string; checkedAt:string;
+  problem?:string; errorKind?:string; sourceRecordId?:number; runId?:number };
+type Outcome = { sourceId:number; title:string; url:string; status:string; updateIds:number[];
+  errorKind?:string; problem?:string; skipped?:boolean };
+type Run = { id:number; requestKey:string; sourceIds:number[]; status:string; force:boolean; results:Outcome[];
+  createdAt:string; finishedAt?:string; extractor:string; modelVersion:string; promptVersion:string;
+  usage:{apiCalls:number; estimatedYen:number} };
+type Edition = { id:number; created_at:string; rules:Rule[] };
+export type Master = {
+  revision:string; updatedAt:string;
+  cards:Record<string,{name:string; plan:string; max:number; caps:number[]}>;
+  idols:Record<string,{plan:string; trainingMax:number; awakeningMax:number}>;
+};
+export type Records = { sources:Source[]; updates:Draft[]; runs:Run[]; editions:Edition[]; sequence:number };
+export const empty = ():Records => ({sources:[],updates:[],runs:[],editions:[],sequence:0});
+export interface Repository {
+  load(revision:string):Promise<Records>;
+  save(revision:string, data:Records):Promise<void>;
+}
+export function memory():Repository {
+  const rows = new Map<string,Records>();
+  return {
+    async load(key) { return structuredClone(rows.get(key) ?? empty()); },
+    async save(key,value) { rows.set(key,structuredClone(value)); },
+  };
+}
+export type Extractor = {
+  cost:number; budget:number;
+  extract:(source:Readonly<Source>,master:Master)=>Promise<{rule?:Memo; errorKind?:string; fingerprint?:string}>;
+};
+const examples = [
+  {url:"https://www.youtube.com/watch?v=g72Mvj8o5fU",title:"検証用動画",goal:"qualifier_stable"},
+  {url:"https://note.com/lively_ruff610/n/n4c6972bfeb38",title:"検証用記事",goal:"final_high"},
+  {url:"https://example.com/hif/unknown-card",title:"未登録カード",goal:"qualifier_stable"},
+  {url:"https://example.com/hif/fail-timeout",title:"タイムアウト",goal:"qualifier_stable"},
+];
+export const fixture:Extractor = {
+  cost:0,budget:0,
+  async extract(source,master) {
+    const {url,title,goal} = source;
+    const index = examples.findIndex(item=>item.url===url);
+    if (url.endsWith("/fail-timeout")) return {errorKind:"timeout"};
+    if (url.endsWith("/fail-rate")) return {errorKind:"rate_limit"};
+    if (url.endsWith("/fail-fetch")) return {errorKind:"fetch_error"};
+    if (index < 0) return {errorKind:"ai_disabled"};
+    const cardId = index===2 ? "unknown" : master.cards.H1 ? (index ? "H2":"H1") :
+      (index ? "s_card-3-0000":"s_card-2-0000");
+    const plan = master.cards[cardId]?.plan;
+    return {fingerprint:"fixture-v1-"+index+"-"+goal,rule:{url,title,goal,cardId,modeId:"hif",
+      planId:plan && plan!=="any" ? plan:"sense", slot:"helper", minLevel:index ? 40:31,
+      position:index ? "本戦の章":"0:42",direction:"recommend",reason:"オフライン検証用の推奨"}};
+  },
+};
+
+function canonical(raw:unknown) {
+  if (typeof raw!=="string" || raw.length>2048 || !/^https:\/\//i.test(raw)) return "";
+  try {
+    const u = new URL(raw);
+    if (u.username || u.password || u.port || !/^(?:[a-z0-9-]+\.)+[a-z]+$/.test(u.hostname) ||
+        /\.(local|internal|localhost)$/.test(u.hostname)) return "";
+    if (["youtu.be","youtube.com","www.youtube.com","m.youtube.com"].includes(u.hostname)) {
+      const video = u.hostname==="youtu.be" ? u.pathname.slice(1) : u.searchParams.get("v");
+      return video && /^[\w-]{11}$/.test(video) ? "https://www.youtube.com/watch?v="+video : "";
+    }
+    return u.search ? "" : u.origin+u.pathname;
+  } catch { return ""; }
+}
+const now = () => new Date().toISOString();
+const goalOK = (g:unknown) => g==="qualifier_stable" || g==="final_high";
+const text = (v:unknown,max=500) => typeof v==="string" && v.trim().length>0 && v.length<=max;
+function problem(rule:Memo,m:Master) {
+  if (!Object.hasOwn(m.cards,rule.cardId) || (rule.partner && !Object.hasOwn(m.cards,rule.partner.cardId)))
+    return ["unknown_card","未登録のカードです"];
+  if (rule.modeId!=="hif" || !goalOK(rule.goal) || !["sense","logic","anomaly"].includes(rule.planId) ||
+      !["recommend","caution"].includes(rule.direction) ||
+      !validConditions(rule,{card:id=>m.cards[id],idol:id=>m.idols[id]}))
+    return ["invalid_input","対象または必要Lv・育成条件が不正です"];
+  if (![rule.title,rule.position,rule.reason].every(v=>text(v)) || !canonical(rule.url))
+    return ["invalid_input","出典と根拠を確認してください"];
+}
+const ruleFields = new Set(["url","title","position","reason","modeId","goal","planId","slot","cardId",
+  "minLevel","direction","minTraining","minAwakening","idolId","minLimitBreak","partner"]);
+const partnerFields = new Set(["cardId","slot","minLevel","minLimitBreak"]);
+function clean(input:unknown):Memo {
+  if (!input || typeof input!=="object" || Array.isArray(input)) throw new Failure(422);
+  const raw = input as Record<string,unknown>;
+  const entries = Object.entries(raw).filter(([,v])=>v!==undefined);
+  if (entries.some(([k])=>!ruleFields.has(k))) throw new Failure(422);
+  const rule = Object.fromEntries(entries.filter(([k])=>k!=="url" && k!=="partner"));
+  if (Object.values(rule).some(v=>typeof v!=="number" && typeof v!=="string")) throw new Failure(422);
+  if (raw.partner!==undefined) {
+    if (!raw.partner || typeof raw.partner!=="object" || Array.isArray(raw.partner)) throw new Failure(422);
+    const partnerEntries = Object.entries(raw.partner).filter(([,v])=>v!==undefined);
+    if (partnerEntries.some(([k])=>!partnerFields.has(k))) throw new Failure(422);
+    rule.partner = Object.fromEntries(partnerEntries);
+    if (Object.values(rule.partner as object).some(v=>typeof v!=="number" && typeof v!=="string")) throw new Failure(422);
+  }
+  return {...rule,url:canonical(raw.url)} as Memo;
+}
+class Failure extends Error {
+  status:number;
+  constructor(status:number,message="入力または対象を確認してください。") { super(message); this.status=status; }
+}
+function requireItem<T>(value:T|undefined) {
+  if (!value) throw new Failure(404);
+  return value;
+}
+function requestKey(key:unknown) {
+  if (typeof key!=="string" || !/^[\w-]{8,80}$/.test(key)) throw new Failure(422);
+  return key;
+}
+function ids(value:unknown) {
+  if (!Array.isArray(value) || !value.length || !value.every(n=>Number.isSafeInteger(n) && n>0))
+    throw new Failure(422);
+  return [...new Set<number>(value)];
+}
+function check(d:Draft,m:Master) {
+  const error = problem(d.rule,m);
+  d.checkedAt=now();
+  d.status=error ? "failed":"pending";
+  d.errorKind=error?.[0];
+  d.problem=error?.[1];
+  if (!error) d.rule.sourceId=d.rule.url;
+}
+function publicItem<T extends {requestKey:string}>({requestKey:_,...rest}:T) { return rest; }
+
+export function createApi(masters:Master[], repo:Repository=memory(),
+    enqueue:(task:()=>Promise<void>)=>void=task=>queueMicrotask(()=>{
+      void task().catch(()=>console.error("試験用ジョブを完了できません。受付IDで状態を確認してください。"));
+    }), extractor:Extractor=fixture) {
+  // Local single-process transaction queue. Always read fresh state before an approval or job.
+  let tail = Promise.resolve();
+  const scheduledRuns = new Set<string>();
+  function serial<T>(task:()=>Promise<T>) {
+    const pending=tail.then(task);
+    tail=pending.then(()=>{},()=>{});
+    return pending;
+  }
+  async function inspect(m:Master) {
+    const current=(await repo.load(m.revision)).editions[0];
+    return { revision:m.revision,cardCount:Object.keys(m.cards).length,editionVersion:current?.id ?? 0,
+      ruleCount:current?.rules.length ?? 0,updatedAt:m.updatedAt };
+  }
+  function schedule(m:Master,kind:"manual"|"run",id:number) {
+    if (kind==="manual") {
+      enqueue(()=>serial(async()=>{
+        const data=await repo.load(m.revision);
+        const d=data.updates.find(v=>v.id===id);
+        if (!d || d.status!=="queued") return;
+        check(d,m);
+        await repo.save(m.revision,data);
+      }));
+      return;
+    }
+    const runKey=m.revision+":"+id;
+    if (scheduledRuns.has(runKey)) return;
+    scheduledRuns.add(runKey);
+    enqueue(async()=>{
+      try {
+        const remaining=await serial(async()=>{
+          const data=await repo.load(m.revision);
+          const run=data.runs.find(v=>v.id===id);
+          if (!run || !["queued","running"].includes(run.status)) return undefined;
+          if (run.status!=="running") {
+            run.status="running";
+            await repo.save(m.revision,data);
+          }
+          const done=new Set(run.results.map(r=>r.sourceId));
+          return run.sourceIds.filter(sid=>!done.has(sid));
+        });
+        if (!remaining) return;
+        for (const sid of remaining) {
+          const target=await serial(async()=>{
+            const data=await repo.load(m.revision);
+            const run=data.runs.find(v=>v.id===id);
+            if (!run || run.status!=="running") return "stop" as const;
+            if (run.results.some(r=>r.sourceId===sid)) return "skip" as const;
+            const source=data.sources.find(s=>s.id===sid);
+            if (!source) {
+              run.results.push({sourceId:sid,url:"",title:"削除済みの情報源",status:"failed",
+                errorKind:"fetch_error",problem:"情報源が見つかりません。",updateIds:[]});
+              await repo.save(m.revision,data);
+              return "skip" as const;
+            }
+            return {...source};
+          });
+          if (target==="stop") return;
+          if (target==="skip") continue;
+          let outcome:Awaited<ReturnType<Extractor["extract"]>>;
+          try {
+            outcome=await extractor.extract({...target},m);
+          } catch { outcome={errorKind:"billing_unknown"}; }
+          await serial(async()=>{
+            const data=await repo.load(m.revision);
+            const run=data.runs.find(v=>v.id===id);
+            if (!run || run.status!=="running" || run.results.some(r=>r.sourceId===sid)) return;
+            const source=data.sources.find(s=>s.id===sid);
+            if (extractor.cost>0) run.usage.apiCalls=(run.usage.apiCalls ?? 0)+1;
+            const item:Outcome={sourceId:sid,url:target.url,title:target.title,status:"failed",updateIds:[]};
+            run.results.push(item);
+            if (source) source.lastCheckedAt=now();
+            if (outcome.errorKind || !outcome.rule) {
+              item.errorKind=outcome.errorKind ?? "fetch_error";
+              item.problem="解析を完了できませんでした。";
+            } else if (!run.force && outcome.fingerprint && outcome.fingerprint===source?.fingerprint) {
+              item.status="unchanged";
+              item.skipped=true;
+            } else {
+              let rule:Memo|undefined;
+              try { rule=clean({...outcome.rule,url:target.url}); }
+              catch {
+                item.errorKind="invalid_input";
+                item.problem="抽出結果の形式を確認してください。";
+              }
+              if (rule) {
+                if (rule.goal!==target.goal) {
+                  item.errorKind="invalid_input";
+                  item.problem="指定した目標と抽出結果の目標が一致しません。";
+                } else {
+                  const d:Draft={id:++data.sequence,requestKey:"run-"+id+"-s-"+sid,sourceRecordId:sid,runId:id,
+                    rule,status:"queued",checkedAt:now()};
+                  check(d,m);
+                  data.updates.unshift(d);
+                  item.updateIds.push(d.id);
+                  item.status=d.status;
+                  item.errorKind=d.errorKind;
+                  item.problem=d.problem;
+                  if (!d.problem && source) source.fingerprint=outcome.fingerprint;
+                }
+              }
+            }
+            if (source) {
+              source.status=item.status==="pending" ? "ok":item.status;
+              source.errorKind=item.errorKind;
+              source.error=item.problem;
+            }
+            await repo.save(m.revision,data);
+          });
+        }
+        await serial(async()=>{
+          const data=await repo.load(m.revision);
+          const run=data.runs.find(v=>v.id===id);
+          if (!run || run.status!=="running") return;
+          const failed=run.results.filter(r=>r.status==="failed").length;
+          run.status=failed===run.sourceIds.length ? "failed":failed ? "partial":"completed";
+          run.finishedAt=now();
+          await repo.save(m.revision,data);
+        });
+      } finally {
+        scheduledRuns.delete(runKey);
+      }
+    });
+  }
+
+  async function route(method:string,url:URL,b:Record<string,unknown>) {
+    const path=url.pathname;
+    if (method==="GET" && path==="/api/masters") return Response.json({masters:await Promise.all(masters.map(inspect))});
+    if (method==="GET" && path.startsWith("/api/masters/")) {
+      const m=requireItem(masters.find(v=>v.revision===path.slice("/api/masters/".length)));
+      const {cardCount:_,...info}=await inspect(m);
+      return Response.json({...info,cards:Object.fromEntries(Object.entries(m.cards).map(([id,{caps,...c}])=>[id,c]))});
+    }
+    if (!/^\/api\/knowledge(\/|$)/.test(path)) throw new Failure(404);
+    const revision=url.searchParams.get("master") ?? b.master;
+    if (!revision) throw new Failure(422);
+    const m=requireItem(masters.find(v=>v.revision===revision));
+    const data=await repo.load(m.revision);
+    const active=data.editions[0];
+    const action=path.slice("/api/knowledge".length);
+    const jobs:Array<["manual"|"run",number]>=[];
+    async function state() {
+      const otherMasters=(await Promise.all(masters.filter(v=>v!==m).map(inspect))).filter(v=>v.ruleCount);
+      return {master:m.revision,version:data.editions[0]?.id ?? 0,rules:data.editions[0]?.rules ?? [],
+        publishedAt:data.editions[0]?.created_at ?? null, previous:data.editions.slice(1,4).map(({id,created_at})=>({id,created_at})),
+        updates:data.updates.filter(v=>v.status!=="approved").slice(0,50).map(publicItem),
+        sources:data.sources.slice(0,100),runs:data.runs.slice(0,15).map(r=>({
+          ...publicItem(r),
+          stalled:["queued","running"].includes(r.status) && !scheduledRuns.has(m.revision+":"+r.id) &&
+            !jobs.some(([k,jid])=>k==="run" && jid===r.id),
+        })),otherMasters,examples,
+        extractor:{mode:"fixture",aiEnabled:false,maxSourcesPerRun:5,maxCostYen:extractor.budget,
+          estimatedYenPerSource:extractor.cost,modelVersion:"offline-fixture-v1",promptVersion:"extract-v1"}};
+    }
+    if (method==="GET" && !action) return Response.json(await state());
+    if (method!=="POST") throw new Failure(404);
+    function createDraft(key:string,rule:unknown) {
+      const existing=data.updates.find(d=>d.requestKey===key);
+      if (existing) return existing;
+      const draft:Draft={id:++data.sequence,requestKey:key,rule:clean(rule),status:"queued",checkedAt:now()};
+      data.updates.unshift(draft);
+      jobs.push(["manual",draft.id]);
+      return draft;
+    }
+    let status=200, body:unknown;
+    const match=/^\/(\d+)\/(approve|dismiss|retry)$/.exec(action);
+    const sourceRemove=/^\/sources\/(\d+)\/remove$/.exec(action);
+    const retry=/^\/runs\/(\d+)\/retry_failed$/.exec(action);
+    const resume=/^\/runs\/(\d+)\/resume$/.exec(action);
+    if (!action) {
+      if (new TextEncoder().encode(JSON.stringify(b.rule)).length>8192) throw new Failure(413);
+      body=publicItem(createDraft(requestKey(b.requestKey),b.rule));
+      status=202;
+    } else if (action==="/sources") {
+      const url=canonical(b.url), goal=b.goal ?? "qualifier_stable";
+      if (!url || !goalOK(goal) || !text(b.title,120)) throw new Failure(422);
+      const title=String(b.title).trim();
+      const existing=data.sources.find(s=>s.url===url);
+      if (existing) {
+        if (existing.goal!==goal) delete existing.fingerprint;
+        Object.assign(existing,{title,goal});
+      } else data.sources.unshift({id:++data.sequence,title,url,goal,status:"unfetched",
+        kind:url.startsWith("https://www.youtube.com/") ? "youtube":"article"});
+      status=201;
+    } else if (sourceRemove) {
+      const source=requireItem(data.sources.find(s=>s.id===Number(sourceRemove[1])));
+      if (data.runs.some(r=>["queued","running"].includes(r.status) && r.sourceIds.includes(source.id))) throw new Failure(409);
+      data.sources=data.sources.filter(s=>s!==source);
+      for (const d of data.updates) if (d.sourceRecordId===source.id) delete d.sourceRecordId;
+    } else if (resume) {
+      const run=requireItem(data.runs.find(v=>v.id===Number(resume[1])));
+      if (!["queued","running"].includes(run.status)) throw new Failure(409);
+      if (!scheduledRuns.has(m.revision+":"+run.id)) jobs.push(["run",run.id]);
+      body={...await state(),acceptedRun:publicItem(run)};
+      status=202;
+    } else if (action==="/runs" || retry) {
+      const key=requestKey(b.requestKey);
+      let run=data.runs.find(r=>r.requestKey===key);
+      if (run) {
+        if (["queued","running"].includes(run.status) && !scheduledRuns.has(m.revision+":"+run.id))
+          jobs.push(["run",run.id]);
+      } else {
+        const selected=retry ? requireItem(data.runs.find(v=>v.id===Number(retry[1]))).results
+          .filter(v=>v.status==="failed" && v.errorKind!=="billing_unknown" && data.sources.some(s=>s.id===v.sourceId))
+          .map(v=>v.sourceId) : ids(b.sourceIds);
+        if (!selected.length || selected.length>5) throw new Failure(422);
+        if (b.force!==undefined && typeof b.force!=="boolean") throw new Failure(422);
+        const reserved=data.runs.reduce((n,r)=>n+(Number.isFinite(r.usage?.estimatedYen) ? r.usage.estimatedYen : 0),0);
+        const estimatedYen=selected.length*extractor.cost;
+        if (reserved+estimatedYen>extractor.budget) throw new Failure(422,"更新費用が上限を超えます。");
+        for (const id of selected) requireItem(data.sources.find(s=>s.id===id)).status="queued";
+        run={id:++data.sequence,requestKey:key,status:"queued",sourceIds:selected,force:!!retry || b.force===true,
+          results:[],createdAt:now(),extractor:"fixture",modelVersion:"offline-fixture-v1",
+          promptVersion:"extract-v1",usage:{apiCalls:0,estimatedYen}};
+        data.runs.unshift(run);
+        jobs.push(["run",run.id]);
+      }
+      body={...await state(),acceptedRun:publicItem(run)};
+      status=202;
+    } else if (action==="/migrate") {
+      const from=requireItem(masters.find(v=>v.revision===b.fromMaster));
+      const rules=(await repo.load(from.revision)).editions[0]?.rules;
+      const key=requestKey(b.requestKey);
+      if (from===m || !rules?.length || key.length>50) throw new Failure(422);
+      rules.forEach(({status:_s,sourceId:_id,checkedAt:_c,...r},i)=>createDraft(key+"-m"+i,r));
+      status=202;
+    } else if (match && match[2]!=="approve") {
+      const d=requireItem(data.updates.find(x=>x.id===Number(match[1])));
+      if (match[2]==="dismiss") {
+        if (!["pending","failed"].includes(d.status)) throw new Failure(404);
+        data.updates=data.updates.filter(x=>x!==d);
+      } else {
+        if (d.status==="failed") {
+          d.status="queued"; delete d.problem; delete d.errorKind;
+          jobs.push(["manual",d.id]);
+        }
+        status=202;
+        body=publicItem(d);
+      }
+    } else if (match || ["/approve_batch","/restore","/remove"].includes(action)) {
+      if (b.base!==(active?.id ?? 0)) throw new Failure(409);
+      let rules=active?.rules ?? [];
+      if (action==="/restore") rules=requireItem(data.editions.find(e=>e.id===b.edition)).rules;
+      else if (action==="/remove") {
+        requireItem(rules.find(r=>r.sourceId===b.sourceId));
+        rules=rules.filter(r=>r.sourceId!==b.sourceId);
+      } else {
+        const selected=match ? [Number(match[1])] : ids(b.ids).sort((a,b)=>a-b);
+        for (const id of selected) {
+          const d=requireItem(data.updates.find(v=>v.id===id && v.status==="pending"));
+          if (problem(d.rule,m)) throw new Failure(422);
+          d.status="approved";
+          const source=data.sources.find(s=>s.id===d.sourceRecordId);
+          if (source) source.lastAppliedAt=now();
+          rules=[...rules.filter(r=>r.sourceId!==d.rule.url),{...d.rule,status:"approved",sourceId:d.rule.url,checkedAt:d.checkedAt}];
+        }
+      }
+      if (!active) data.editions.push({id:++data.sequence,created_at:now(),rules:[]});
+      data.editions.unshift({id:++data.sequence,created_at:now(),rules});
+      data.editions=data.editions.slice(0,4);
+    } else throw new Failure(404);
+    await repo.save(m.revision,data);
+    for (const [kind,id] of jobs) schedule(m,kind,id);
+    return Response.json(body ?? await state(),{status});
+  }
+
+  return async (request:Request) => {
+    try {
+      const url=new URL(request.url), headers=request.headers;
+      if (headers.get("X-Gakumas")!=="local" || ![null,"same-origin"].includes(headers.get("Sec-Fetch-Site")) ||
+          (headers.has("Origin") && headers.get("Origin")!==url.origin) ||
+          (request.method!=="GET" && headers.get("Content-Type")?.split(";")[0].trim().toLowerCase()!=="application/json")) throw new Failure(403);
+      const b=request.method==="GET" ? {} : await request.json().catch(()=>null);
+      if (!b || typeof b!=="object" || Array.isArray(b)) throw new Failure(422);
+      return await serial(()=>route(request.method,url,b));
+    } catch (err) {
+      if (err instanceof Failure) return Response.json({error:err.message},{status:err.status});
+      throw err;
+    }
+  };
+}

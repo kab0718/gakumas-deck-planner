@@ -1,0 +1,36 @@
+node_modules/
+dist/
+.env*
+!.env.example
+*.local
+*.log
+.DS_Store
+.local/
+coverage/
+
+output/playwright/
+
+server/config/master.key
+server/config/credentials*.yml.enc
+server/log/
+server/tmp/
+server/.bundle/
+server/storage/
+server/vendor/bundle/
+
+# Local research snapshot (kept alongside the repository)
+/fixtures/recent-hif.json
+/cloud/public/
+/cloud/shared/
+
+# Local exports, credentials and development tools
+/output/
+/.ruby-lsp/
+/.serena/
+/gakumas-personal/
+/gakumas-research/
+*.pem
+*.p12
+*.key
+*service-account*.json
+*firebase-adminsdk*.json

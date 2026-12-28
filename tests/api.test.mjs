@@ -1,0 +1,218 @@
+import {test,after} from "node:test";
+import assert from "node:assert/strict";
+import {createApi,fixture,memory} from "../backend/knowledge.ts";
+import {localMasters} from "../scripts/rehearsal.mjs";
+import {validKnowledge} from "../src/knowledge.ts";
+import {sample,toInput} from "../src/profile.ts";
+import {search} from "../src/planner.ts";
+
+const emulator=process.env.FIRESTORE_EMULATOR_HOST ? await import("../backend/emulator.ts") : undefined;
+const db=emulator?.connect();
+after(async()=>{await db?.terminate();});
+function store() {
+  return db ? emulator.repository(db,"api-"+crypto.randomUUID()) : memory();
+}
+const rule={url:"https://youtu.be/g72Mvj8o5fU?t=42",title:"検証用",position:"0:42",modeId:"hif",
+  goal:"qualifier_stable",planId:"sense",slot:"helper",cardId:"H2",minLevel:40,direction:"recommend",reason:"主力加算"};
+function setup(extractor=fixture,repo=store(),masters=localMasters()) {
+  const jobs=[];
+  const handle=createApi(masters,repo,task=>jobs.push(task),extractor);
+  const call=async (route="",body,status=200,headers={},master="hif-test-1")=>{
+    const path=route.startsWith("/api/") ? route : "/api/knowledge"+route+"?master="+master;
+    const res=await handle(new Request("http://localhost"+path,{
+      method:body ? "POST":"GET",headers:{"X-Gakumas":"local","Content-Type":"application/json",...headers},
+      body:body ? JSON.stringify(body):undefined,
+    }));
+    const data=await res.json();
+    assert.equal(res.status,status,route+" "+JSON.stringify(data).slice(0,180));
+    return data;
+  };
+  const drain=async()=>{while(jobs.length) await jobs.shift()();};
+  return {call,jobs,drain};
+}
+test("マスターAPI、本人確認、入力検査",async()=>{
+  const {call}=setup();
+  assert.equal((await call("/api/masters")).masters[0].cardCount,10);
+  assert.equal((await call("/api/masters/hif-test-1")).cards.H1.max,50);
+  await call("/api/masters/unknown",undefined,404);
+  await call("",undefined,403,{"X-Gakumas":""});
+  await call("",undefined,403,{"Sec-Fetch-Site":"cross-site"});
+  await call("",{},403,{"Origin":"http://other"});
+  await call("",{},403,{"Content-Type":"text/plain"});
+  await call("",{rule,requestKey:"?"},422);
+  await call("",{rule:{...rule,title:"a".repeat(8300)},requestKey:"request01"},413);
+  await call("",{rule:{...rule,unsupported:true},requestKey:"request02"},422);
+  await call("",{rule:{...rule,partner:{cardId:"A",slot:"owned",minLevel:1,unsupported:1}},requestKey:"request03"},422);
+  await call("/sources",{title:"private",url:"https://user:pass@example.org"},422);
+});
+test("手入力の二重送信、未承認の隔離、競合、解除と復帰、失敗分の再検査・取り下げ",async()=>{
+  const {call,jobs,drain}=setup();
+  const rank=k=>search(toInput(sample(),k)).decks.map(d=>d.helper.id);
+  const send=()=>call("",{rule,requestKey:"request01"},202);
+  const {id}=await send();
+  assert.equal((await send()).id,id);
+  assert.equal(jobs.length,1);
+  await drain();
+  const before=await call();
+  assert.equal(before.updates[0].status,"pending");
+  assert.equal(rank(before)[0],"H1");
+  await call("/"+id+"/approve",{base:1},409);
+  const approved=await call("/"+id+"/approve",{base:0});
+  assert.ok(validKnowledge(approved));
+  assert.equal(rank(approved)[0],"H2");
+  assert.equal(approved.rules[0].sourceId,"https://www.youtube.com/watch?v=g72Mvj8o5fU");
+  const removed=await call("/remove",{sourceId:approved.rules[0].url,base:approved.version});
+  assert.deepEqual(rank(before),rank(removed));
+  const restored=await call("/restore",{base:removed.version,edition:approved.version});
+  assert.deepEqual(rank(approved),rank(restored));
+  assert.equal(restored.previous.length,3);
+  const bad=await call("",{rule:{...rule,cardId:"?"},requestKey:"unknown1"},202);
+  await drain();
+  assert.equal((await call()).updates[0].errorKind,"unknown_card");
+  await call("/"+bad.id+"/approve",{base:restored.version},404);
+  await call("/"+bad.id+"/retry",{},202);
+  await call("/"+bad.id+"/retry",{},202);
+  assert.equal(jobs.length,1);
+  await drain();
+  await call("/"+bad.id+"/dismiss",{});
+  assert.deepEqual((await call()).updates,[]);
+});
+test("3件中タイムアウト・不明カードだけを再試行、正常分の一括承認と再解析抑止",async()=>{
+  const {call,drain,jobs}=setup();
+  const {examples}=await call();
+  for (const n of [0,0,2,3]) await call("/sources",examples[n],201);
+  const sourceIds=(await call()).sources.map(s=>s.id);
+  assert.equal(sourceIds.length,3);
+  const run=()=>call("/runs",{sourceIds,requestKey:"batch0001"},202);
+  const {acceptedRun}=await run();
+  assert.equal((await run()).acceptedRun.id,acceptedRun.id);
+  assert.equal(jobs.length,1);
+  await drain();
+  const stage=await call();
+  assert.equal(stage.runs[0].status,"partial");
+  assert.equal(stage.runs[0].usage.apiCalls,0);
+  const pending=stage.updates.find(d=>d.status==="pending");
+  await call("/approve_batch",{base:0,ids:[pending.id,999]},404);
+  assert.equal((await call()).version,0);
+  assert.equal((await call("/approve_batch",{base:0,ids:[pending.id]})).rules.length,1);
+  const retry=await call("/runs/"+acceptedRun.id+"/retry_failed",{requestKey:"retry0001"},202);
+  assert.equal(retry.acceptedRun.sourceIds.length,2);
+  await drain();
+  await call("/runs",{sourceIds:[pending.sourceRecordId],requestKey:"batch0002"},202);
+  await drain();
+  assert.equal((await call()).runs[0].results[0].status,"unchanged");
+});
+test("費用超過を受付前に拒否し、課金不明は再送しない",async()=>{
+  for (const budget of [0,1]) {
+    const {call,drain,jobs}=setup({cost:1,budget,extract:async()=>{throw Error("unknown")}});
+    const {sources}=await call("/sources",(await call()).examples[0],201);
+    const {acceptedRun}=await call("/runs",{sourceIds:[sources[0].id],requestKey:"limit0001"},budget ? 202:422);
+    assert.equal(jobs.length,budget);
+    if (budget) {
+      await drain();
+      await call("/runs/"+acceptedRun.id+"/retry_failed",{requestKey:"retry0001"},422);
+      assert.equal((await call()).runs[0].results[0].errorKind,"billing_unknown");
+    }
+  }
+});
+test("別マスターの承認済みメモは再検査し、承認まで適用しない",async()=>{
+  const masters=localMasters();
+  masters.push({...masters[0],revision:"other"});
+  const {call,drain}=setup(fixture,store(),masters);
+  const {id}=await call("",{requestKey:"original01",rule},202);
+  await drain();
+  await call("/"+id+"/approve",{base:0});
+  const stage=await call("/migrate",{fromMaster:masters[0].revision,requestKey:"migrate01"},202,{},"other");
+  assert.equal(stage.updates.length,1);
+  await drain();
+  const verified=await call("",undefined,200,{},"other");
+  assert.equal(verified.updates[0].status,"pending");
+  assert.deepEqual(verified.rules,[]);
+});
+test("同期APIは版付きで更新し、二重送信・競合・削除と入力範囲を検査する",async()=>{
+  const {syncHandler}=await import("../backend/sync.ts");
+  const [m]=localMasters();
+  const master="test-"+crypto.randomUUID();
+  const handler=syncHandler([{...m,revision:master}],db);
+  const send=async (body,status=200)=>{
+    const res=await handler(new Request("http://localhost/api/sync?master="+master,{
+      method:body ? "POST":"GET", headers:{"X-Gakumas":"local","Content-Type":"application/json"},
+      body:body ? JSON.stringify(body):undefined,
+    }));
+    assert.equal(res.status,status);
+    if (res.ok) return res.json();
+  };
+  const change={key:"card:A",base:0,value:{level:40}};
+  const first=await send([change]);
+  assert.deepEqual(await send([change]),first);
+  await send([{...change,value:{level:41}},{...change,key:"card:B"}],409);
+  assert.deepEqual(await send(),first);
+  await send([{...change,value:{level:41,limitBreak:0}}],422);
+  await send([{...change,selection:"private"}],422);
+  const deleted=await send([{...change,base:1,value:null}]);
+  assert.deepEqual(deleted["card:A"],{version:2,value:null});
+  await send([change],409);
+  const charsetRes=await handler(new Request("http://localhost/api/sync?master="+master,{
+    method:"POST",headers:{"X-Gakumas":"local","Content-Type":"application/json; charset=utf-8"},
+    body:JSON.stringify([{key:"card:B",base:0,value:{level:30}}]),
+  }));
+  assert.equal(charsetRes.status,200);
+});
+test("目標不一致・目標変更・非同期抽出中の参照・中断再開・削除済み除外・NaN予算防御",async()=>{
+  const repo=store();
+  let calls=0, release;
+  const gate=new Promise(r=>{release=r;});
+  const extractor={
+    cost:0,budget:0,
+    async extract(source) {
+      calls++;
+      if (source.url.endsWith("/slow")) await gate;
+      if (source.url.endsWith("/mismatch"))
+        return {fingerprint:"fp-mismatch",rule:{...rule,url:source.url,goal:"qualifier_stable"}};
+      return {fingerprint:"constant-fp",rule:{...rule,url:source.url,goal:source.goal}};
+    },
+  };
+  const {call,jobs,drain}=setup(extractor,repo);
+  await call("/sources",{title:"目標不一致",url:"https://example.org/mismatch",goal:"final_high"},201);
+  await call("/sources",{title:"変更対象",url:"https://example.org/slow",goal:"qualifier_stable"},201);
+  const srcs=(await call()).sources;
+  const slow=srcs.find(s=>s.url.endsWith("/slow"));
+  const mismatch=srcs.find(s=>s.url.endsWith("/mismatch"));
+  await call("/runs",{sourceIds:[slow.id,mismatch.id],requestKey:"run-async01"},202);
+  const runningTask=jobs.shift()();
+  await new Promise(r=>setTimeout(r,20));
+  const mid=await call();
+  assert.equal(mid.runs[0].status,"running");
+  assert.equal(mid.runs[0].stalled,false);
+  release();
+  await runningTask;
+  const done=await call();
+  assert.equal(done.runs[0].status,"partial");
+  assert.equal(done.runs[0].results.find(r=>r.sourceId===mismatch.id).errorKind,"invalid_input");
+  assert.equal(done.updates.filter(u=>u.status==="pending").length,1);
+  await call("/sources",{title:"変更対象",url:"https://example.org/slow",goal:"final_high"},201);
+  await call("/runs",{sourceIds:[slow.id],requestKey:"run-goal01"},202);
+  await drain();
+  assert.equal((await call()).runs[0].results[0].status,"pending");
+  await call("/sources/"+mismatch.id+"/remove",{});
+  await call("/runs/"+done.runs[0].id+"/retry_failed",{requestKey:"retry-del1"},422);
+  const seeded=await repo.load("hif-test-1");
+  seeded.runs.unshift({
+    id:++seeded.sequence,requestKey:"interrupted1",sourceIds:[slow.id,9999],status:"running",force:true,
+    results:[{sourceId:slow.id,url:slow.url,title:slow.title,status:"pending",updateIds:[]}],
+    createdAt:new Date().toISOString(),extractor:"fixture",modelVersion:"offline-fixture-v1",
+    promptVersion:"extract-v1",usage:{apiCalls:0},
+  });
+  await repo.save("hif-test-1",seeded);
+  const beforeCalls=calls;
+  const stalledState=await call();
+  assert.equal(stalledState.runs[0].stalled,true);
+  await call("/runs/"+stalledState.runs[0].id+"/resume",{},202);
+  await drain();
+  assert.equal(calls,beforeCalls);
+  const resumed=await call();
+  assert.equal(resumed.runs[0].status,"partial");
+  assert.equal(resumed.runs[0].results.length,2);
+  const capped=setup({cost:2,budget:1,extract:extractor.extract},repo);
+  await capped.call("/runs",{sourceIds:[slow.id],requestKey:"overbudget1"},422);
+});

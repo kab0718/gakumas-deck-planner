@@ -1,0 +1,16 @@
+*
+!Dockerfile
+!package.json
+!package-lock.json
+!server.mjs
+!iap.mjs
+!public/
+!public/**
+!data.mjs
+!mock.mjs
+!shared/
+!shared/backend/
+!shared/backend/syncCore.ts
+!shared/src/
+!shared/src/sync.ts
+shared/backend/sync.ts

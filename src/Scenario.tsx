@@ -1,0 +1,60 @@
+import { useState } from "react";
+import { actions, defaults, idolStats, type Action, type Scenario } from "./scenario.ts";
+import type { Idol } from "./catalog.ts";
+import type { Stages } from "./profile.ts";
+
+export function Stats({ idol, stages }: { idol: Idol; stages: Stages }) {
+  if (stages.training === null || stages.awakening === null) return null;
+  const stats = idolStats(idol, stages.training, stages.awakening);
+  if (!stats) return null;
+  return <details className="stats"><summary>初期値と成長率 ・ 体力{stats.stamina}</summary>
+    <table><thead><tr><th>属性</th><th>初期値</th><th>成長率</th></tr></thead>
+      <tbody>{["Vo","Da","Vi"].map((label,i) => <tr key={label}>
+        <th>{label}</th><td>{stats.initial[i]}</td><td>{stats.growth[i]/10}%</td>
+      </tr>)}</tbody>
+    </table><small>Pアイドル単体の参考値。加点対象外です。</small>
+  </details>;
+}
+
+export function ScenarioPanel({ value, change }: {
+  value?: Scenario; change: (s?: Scenario) => void;
+}) {
+  const [editing,setEditing] = useState(false);
+  const scenario = value ?? defaults;
+  return <section className="scenario">
+    <div className="heading">
+      <h3>試算条件</h3>
+      <button className="link" onClick={() => setEditing(!editing)}>{editing ? "閉じる" : "条件を変更"}</button>
+    </div>
+    <div className="toggle">
+      <button aria-pressed={!value} onClick={() => { change(); setEditing(false); }}>SPのみ</button>
+      <button aria-pressed={!!value} onClick={() => { if (!value) { change(defaults); setEditing(true); } }}>行動・体力を含む</button>
+    </div>
+    {value && <p>主力加算の目標 +{value.gainTarget} ・ 体力支援 +{value.staminaTarget} ・
+      イベント{value.events ? "あり" : "なし"}{Object.entries(value.counts).filter(([,n])=>n)
+        .map(([key,n])=>" ・ "+actions[key as Action]+n+"回").join("")}</p>}
+    {editing && <form key={JSON.stringify(value)} onSubmit={e => {
+      e.preventDefault();
+      const data = new FormData(e.currentTarget);
+      const counts = { ...scenario.counts };
+      for (const key of Object.keys(actions) as Action[]) counts[key] = Number(data.get(key));
+      change({ gainTarget: Number(data.get("gain")), staminaTarget: Number(data.get("stamina")),
+        events: data.has("events"), counts });
+      setEditing(false);
+    }}>
+      <p>主力のSP終了1回に、開始時の加算と指定した行動の効果を足します。体力支援は最大体力増加と回復量の合計です。目標値は試算用の仮定です。</p>
+      <div className="counts">
+        <label>主力加算の目標<input name="gain" required type="number" min={1} max={1000} defaultValue={scenario.gainTarget}/></label>
+        <label>体力支援の目標<input name="stamina" required type="number" min={1} max={100} defaultValue={scenario.staminaTarget}/></label>
+      </div>
+      <b>選抜での想定回数</b>
+      <div className="counts">{(Object.keys(actions) as Action[]).map(key =>
+        <label key={key}>{actions[key]}<input type="number" required name={key} defaultValue={scenario.counts[key]}
+          min={0} max={key === "audition" ? 3 : 10}/></label>)}</div>
+      <label className="event-option"><input type="checkbox" name="events" defaultChecked={scenario.events}/>
+        解放済みの選択肢なしイベントを各1回と仮定</label>
+      <small>効果の回数上限を適用。回数の意味が不明な効果や本戦での再発動は加算しません。</small>
+      <button className="primary">この条件で試算</button>
+    </form>}
+  </section>;
+}

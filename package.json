@@ -1,0 +1,39 @@
+{
+  "name": "gakumas-deck-planner",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": {
+    "dev": "vite --mode rehearsal --host 127.0.0.1",
+    "dev:knowledge": "server/bin/local",
+    "benchmark": "node scripts/benchmark.mjs",
+    "check": "tsc --noEmit",
+    "verify:fixtures": "node scripts/check-fixtures.mjs",
+    "verify:research": "node scripts/check-research.mjs",
+    "build": "npm run check && vite build",
+    "preview": "vite preview",
+    "test": "node --test tests/*.test.mjs",
+    "export:master": "node scripts/export-master.mjs",
+    "dev:legacy": "vite --mode legacy --host 127.0.0.1",
+    "dev:firestore": "FIRESTORE_EMULATOR_HOST=127.0.0.1:8787 vite --mode rehearsal --host 127.0.0.1",
+    "rehearse": "FIRESTORE_EMULATOR_HOST=127.0.0.1:8787 node scripts/rehearse.mjs",
+    "test:firestore": "FIRESTORE_EMULATOR_HOST=127.0.0.1:8787 node --test tests/api.test.mjs tests/master.test.mjs",
+    "emulator": "java -jar .local/emulators/cloud-firestore-emulator-v1.19.8.jar --host 127.0.0.1 --port 8787 --project_id demo-gakumas --single_project_mode true --rules firestore.rules",
+    "import:master": "FIRESTORE_EMULATOR_HOST=127.0.0.1:8787 node scripts/master.mjs",
+    "build:cloud": "npm run check && vite build --mode cloud --outDir cloud/public && node scripts/check-cloud.mjs",
+    "test:cloud": "npm run build:cloud && node --test cloud/auth.test.mjs"
+  },
+  "devDependencies": {
+    "@google-cloud/firestore": "^9.4.1",
+    "@types/node": "^24.19.5",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "marked": "18.4.4",
+    "typescript": "5.9.3",
+    "vite": "8.4.6"
+  },
+  "dependencies": {
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "type": "module"
+}

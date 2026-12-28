@@ -1,0 +1,19 @@
+{
+  "kind":"synthetic",
+  "baseVersion":"k0",
+  "inputCase":"sp-gap",
+  "defaults":{"modeId":"hif","goal":"qualifier_stable","planId":"sense","slot":"helper","direction":"recommend","status":"approved","minLevel":31,"cardId":"H1","claimId":"sp-gap","positionSeconds":42},
+  "updates":[
+    {"sourceId":"demo-a"},
+    {"sourceId":"demo-b"},
+    {"sourceId":"demo-c","modeId":"nia","claimId":"other-mode"},
+    {"sourceId":"demo-d","minLevel":32,"claimId":"above-level"},
+    {"sourceId":"demo-e","status":"pending","claimId":"awaiting-review"},
+    {"sourceId":"demo-f","status":"failed","claimId":"unavailable"},
+    {"sourceId":"demo-g","cardId":"unknown","claimId":"unknown-card"},
+    {"sourceId":"demo-h","slot":"owned","claimId":"wrong-slot"},
+    {"sourceId":"demo-i","claimId":"conflicted"},
+    {"sourceId":"demo-j","claimId":"conflicted","direction":"caution"}
+  ],
+  "expected":{"acceptedClaims":["sp-gap"],"bonus":1,"correctedFirst":66.5,"afterRollback":65.5,"apiCalls":0}
+}

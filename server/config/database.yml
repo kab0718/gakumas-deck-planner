@@ -1,0 +1,15 @@
+default: &default
+  adapter: postgresql
+  encoding: unicode
+  pool: 10
+  host: <%= ENV.fetch("GAKUMAS_PGHOST", Rails.root.join("../.local/postgres").expand_path) %>
+  port: <%= ENV.fetch("GAKUMAS_PGPORT", 55432) %>
+development:
+  <<: *default
+  database: gakumas_planner_development
+test:
+  <<: *default
+  database: gakumas_planner_test
+production:
+  <<: *default
+  database: gakumas_planner_production

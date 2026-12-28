@@ -1,0 +1,118 @@
+import { catalog, idolFor, version, type Goal } from "./catalog.ts";
+import type { Input } from "./profile.ts";
+
+import { validConditions, type Requirement, type Conditions } from "./conditions.ts";
+
+export type Rule = Conditions & {
+  modeId: "hif"; planId: string; goal: Goal; slot: "owned" | "helper"; cardId: string;
+  minLevel: number; direction: "recommend" | "caution"; reason: string; title: string;
+  url: string; position: string; sourceId: string; status: "approved"; checkedAt: string;
+};
+export type Knowledge = { master: string; version: number; rules: Rule[] };
+export type Claim = { rule: Rule; delta: number; sources: Rule[] };
+
+function safeSource(raw: unknown) {
+  if (typeof raw !== "string") return false;
+  try {
+    const url = new URL(raw);
+    return url.protocol === "https:" && !url.username && !url.password && !url.port &&
+      !url.hash && (!url.search || (url.hostname === "www.youtube.com" && /^\?v=[\w-]{11}$/.test(url.search)));
+  } catch { return false; }
+}
+
+const allowedRuleKeys = new Set(["modeId","planId","goal","slot","cardId","minLevel","minLimitBreak",
+  "idolId","minAwakening","minTraining","partner","direction","reason","title","url","position",
+  "sourceId","status","checkedAt"]);
+const allowedPartnerKeys = new Set(["cardId","slot","minLevel","minLimitBreak"]);
+
+export function validKnowledge(data: Knowledge) {
+  return data && data.master === version && Number.isSafeInteger(data.version) && data.version >= 0 &&
+    Array.isArray(data.rules) && data.rules.every(r => r && typeof r === "object" && !Array.isArray(r)) &&
+    new Set(data.rules.map(r => r.sourceId)).size === data.rules.length && data.rules.every(r => {
+      const card = catalog.get(r.cardId);
+      const keysOk = Object.entries(r).every(([k,v]) => v === undefined || allowedRuleKeys.has(k));
+      const partnerOk = r.partner === undefined || (!!r.partner && typeof r.partner === "object" &&
+        !Array.isArray(r.partner) && Object.entries(r.partner).every(([k,v]) => v === undefined || allowedPartnerKeys.has(k)));
+      return card && keysOk && partnerOk && validConditions(r,{card: id => catalog.get(id), idol: idolFor}) &&
+        r.status === "approved" && r.modeId === "hif" && ["sense","logic","anomaly"].includes(r.planId)
+        && ["qualifier_stable","final_high"].includes(r.goal)
+        && ["recommend","caution"].includes(r.direction) && safeSource(r.sourceId) && r.url === r.sourceId
+        && [r.title,r.reason,r.position,r.checkedAt,r.url].every(v => typeof v === "string" && v.trim());
+    });
+}
+
+function legacyClaims(input: Input, id: string, slot: Rule["slot"], level: number): Claim[] {
+  if (!input.knowledge || input.knowledge.master !== version) return [];
+  const groups = new Map<string,Rule[]>();
+  for (const rule of input.knowledge.rules) {
+    if (rule.status !== "approved" || rule.modeId !== "hif" || rule.goal !== input.goal ||
+        rule.planId !== idolFor(input.idolId).plan || rule.slot !== slot || rule.cardId !== id || rule.minLevel > level) continue;
+    const key = rule.reason.normalize("NFKC").replace(/\s/g,"");
+    if (!groups.has(key)) groups.set(key,[]);
+    groups.get(key)!.push(rule);
+  }
+  return [...groups.values()].map(sources => {
+    const rule = sources[0];
+    const conflict = sources.some(r => r.direction !== rule.direction);
+    return { rule, sources, delta: conflict ? 0 : rule.direction === "recommend" ? 1 : -1 };
+  });
+}
+
+export const bonusFor = (n: number) => Math.max(-5,Math.min(5,n));
+
+function matches(input: Input, item: Requirement, ids: string[], helper?: string) {
+  const own = item.slot === "owned";
+  const id = item.cardId;
+  if (own ? !ids.includes(id) : helper !== id) return false;
+  const level = (own ? input.owned : input.helperPool)[id];
+  const limit = (own ? input.ownedBreaks : input.helperBreaks)?.[id];
+  return level >= item.minLevel && (item.minLimitBreak === undefined ||
+    (limit !== undefined && limit >= item.minLimitBreak));
+}
+
+const requirementKey = (r: Requirement) => JSON.stringify([r.slot,r.cardId,r.minLevel,r.minLimitBreak]);
+
+// A pair is unordered, but each member keeps its slot and unlock conditions.
+export function deckClaims(input: Input, ids: string[], helper?: string): Claim[] {
+  if (!input.knowledge || input.knowledge.master !== version) return [];
+  if (input.legacy) return [
+    ...ids.flatMap(id => legacyClaims(input,id,"owned",input.owned[id])),
+    ...(helper ? legacyClaims(input,helper,"helper",input.helperPool[helper]) : []),
+  ];
+  const groups = new Map<string, Rule[]>();
+  for (const rule of input.knowledge.rules) {
+    if (rule.status !== "approved" || rule.modeId !== "hif" || rule.goal !== input.goal ||
+        rule.planId !== idolFor(input.idolId).plan ||
+        (rule.idolId !== undefined && rule.idolId !== input.idolId) ||
+        (rule.minTraining !== undefined && (input.training ?? -1) < rule.minTraining) ||
+        (rule.minAwakening !== undefined && (input.awakening ?? -1) < rule.minAwakening) ||
+        !matches(input,rule,ids,helper) || (rule.partner && !matches(input,rule.partner,ids,helper))) continue;
+    const terms = [requirementKey(rule)];
+    if (rule.partner) terms.push(requirementKey(rule.partner));
+    const key = JSON.stringify([terms.sort(),rule.idolId,rule.minTraining,rule.minAwakening]);
+    if (!groups.has(key)) groups.set(key,[]);
+    groups.get(key)!.push(rule);
+  }
+  const claims: Claim[] = [];
+  for (const group of groups.values()) {
+    const rule = group[0];
+    if (group.some(r => r.direction !== rule.direction)) {
+      claims.push({rule,sources:group,delta:0});
+      continue;
+    }
+    const reasons = new Map<string,Rule[]>();
+    for (const source of group) {
+      const key = source.reason.normalize("NFKC").replace(/\s/g,"");
+      if (!reasons.has(key)) reasons.set(key,[]);
+      reasons.get(key)!.push(source);
+    }
+    for (const sources of reasons.values())
+      claims.push({rule:sources[0],sources,delta:rule.direction === "recommend" ? 1 : -1});
+  }
+  return claims;
+}
+
+export function correction(input: Input, claims: Claim[]) {
+  const raw = claims.reduce((total,c) => total+c.delta,0);
+  return input.legacy ? bonusFor(raw) : raw;
+}
