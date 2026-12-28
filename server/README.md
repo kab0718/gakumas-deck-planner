@@ -4,7 +4,7 @@ Ruby 4.0.10、Rails 8.1.4.1、PostgreSQL 19、Solid Queue 1.7.2で確認。通�
 
 ## 起動
 
-アプリのルートで `npm run dev:knowledge` を実行し、別ターミナルで `npm run dev` を起動する。Ruby、Bundler、PostgreSQLの initdb、pg_ctl をPATHに設定しておく。既存のローカルPostgreSQLを使う場合は専用のソケットディレクトリとポートを GAKUMAS_PGHOST、GAKUMAS_PGPORT で明示する。
+アプリのルートで `npm run dev:knowledge` を実行し、旧環境の復旧時のみ別ターミナルで `npm run dev:legacy` を起動する。Ruby、Bundler、PostgreSQLの initdb、pg_ctl をPATHに設定しておく。既存のローカルPostgreSQLを使う場合は専用のソケットディレクトリとポートを GAKUMAS_PGHOST、GAKUMAS_PGPORT で明示する。
 
 - `bin/local` は未作成の場合のみプロジェクト内の .local/postgres に開発用DBを作る。ユーザー本人だけに許可したUnixソケットとポート55432を使い、TCPの待ち受けを無効化する。専用DBのデータ、ログ、鍵はGitとViteの配信対象から除外する。
 - DBの準備とマスター登録を行い、127.0.0.1のポート3271でRailsとSolid Queueを起動する。Viteの同一オリジンから /api/knowledge へ接続する。Puma停止後もDBは稼働する。専用DBを停止するにはアプリのルートで `pg_ctl -D "$PWD/.local/postgres" stop` を実行する。
