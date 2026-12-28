@@ -21,7 +21,7 @@ export function repository(db:Firestore, collection="rehearsal", seed:Records["e
       // Keep the immutable sample history until the first transaction materializes it.
       if (!generation && !data.editions.length && seed.length) {
         data.editions=structuredClone(seed);
-        data.sequence=seed[0].id;
+        data.sequence=Math.max(...seed.map(e=>e.id));
       }
       return data;
     },

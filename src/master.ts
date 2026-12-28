@@ -2,7 +2,7 @@ import type { PersonalData } from "./catalog.ts";
 
 export type Manifest = {
   version:string; format:string; sha256:string; counts:{cards:number; idols:number};
-  aliases?:Record<string,string>;
+  fromVersion?:string; aliases?:Record<string,string>;
 };
 export type Bundle = {meta:Manifest; raw:string};
 
@@ -20,6 +20,14 @@ export async function verify({meta,raw}:Bundle):Promise<PersonalData> {
       !data.idols.every(i=>i.id && i.stats && Array.isArray(i.training) && Array.isArray(i.awakening)) ||
       new Set([...data.cards,...data.idols].map(row=>row.id)).size!==data.cards.length+data.idols.length)
     throw Error("マスターの件数または内容が不正です。");
+  if (meta.fromVersion!==undefined) {
+    const ids=new Set([...data.cards,...data.idols].map(v=>v.id));
+    const a=meta.aliases;
+    if (!/^[a-f0-9]{40}$/.test(meta.fromVersion) || meta.fromVersion===meta.version ||
+        !a || typeof a!=="object" || Array.isArray(a) ||
+        Object.entries(a).some(([from,to])=>!from || ids.has(from) || !ids.has(to)) ||
+        new Set(Object.values(a)).size!==Object.keys(a).length) throw Error("旧ID対応表が不正です。");
+  }
   data.cards.reverse();
   data.idols.sort((a,b)=>a.person.localeCompare(b.person,"ja") || b.id.localeCompare(a.id));
   return data;

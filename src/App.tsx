@@ -1,12 +1,13 @@
-import { terminal, persist, warning } from "./terminal.ts";
+import { previewBackup, terminal, persist, warning } from "./terminal.ts";
+import { reconcile } from "./sync.ts";
 import { SyncPanel } from "./SyncPanel.tsx";
 import { Imports } from "./Imports.tsx";
 import { KnowledgePanel } from "./KnowledgePanel.tsx";
-import { validKnowledge, type Knowledge } from "./knowledge.ts";
+import { type Knowledge } from "./knowledge.ts";
 import { cacheEdition, cachedEdition, deleteEdition } from "./cache.ts";
 import { useEffect, useRef, useState } from "react";
 import { cardFor, cards, eligible, goals, idolFor, idols, plans, personal, displayName, type Goal } from "./catalog.ts";
-import { validate, load, initialProfile, type Profile, type Selection } from "./profile.ts";
+import { load, initialProfile, type Profile, type Selection } from "./profile.ts";
 import { ScenarioPanel, Stats } from "./Scenario.tsx";
 import { Inventory } from "./Inventory.tsx";
 import { Results } from "./Results.tsx";
@@ -24,10 +25,13 @@ function readProfile() {
 
 function Backup({ profile, knowledge, restore, apply }: { profile: Profile; knowledge?: Knowledge;
   apply: (k: Knowledge) => Promise<void>;
-  restore: (p: Profile, k?: Knowledge) => Promise<void> }) {
+  restore: (p: Profile, k?: Knowledge, keep?:boolean) => Promise<void> }) {
+  const [from,setFrom]=useState<string>();
   const [imported,setImported] = useState<Knowledge>();
   const [pending, setPending] = useState<Profile>();
   const [error, setError] = useState("");
+  const base=terminal()?.sync;
+  const unsent=base ? reconcile(profile,base,base).send.length : undefined;
   const diff = (next: Profile) => {
     const ids = new Set([...Object.keys(next.owned), ...Object.keys(profile.owned)]);
     return [...ids].filter(id => next.owned[id]?.level !== profile.owned[id]?.level ||
@@ -40,6 +44,12 @@ function Backup({ profile, knowledge, restore, apply }: { profile: Profile; know
       <p>手持ち {Object.keys(profile.owned).length}枚 ・ Pアイドル {Object.keys(profile.idolStates).length}種類 ・ {profile.masterVersion.slice(0,12)}</p>
       <a className="primary" download={personal ? "gakumas-personal.json" : "gakumas-hif-profile.json"}
         href={"data:application/json;charset=utf-8,"+encodeURIComponent(JSON.stringify({ ...profile, knowledgeKey: undefined, knowledge, sync:terminal()?.sync },null,2))}>JSONを書き出す</a>
+      {import.meta.env.MODE==="cloud" && personal && <section>
+        <h2>この端末での利用を終了</h2>
+        <p>{unsent===undefined ? "同期は停止中です。" : "未送信の変更 "+unsent+"件。"}
+          未送信分は上のJSONに退避してください。ログアウトすると端末の個人データを消去し、IAPのログインCookieを解除します。Googleアカウントはログインしたままです。</p>
+        <a href="?logout">ログアウトの確認へ</a>
+      </section>}
       <hr/>
       <h2>バックアップを読み込む</h2>
       <p>手持ち、育成状態、編成条件、承認済みメモをこの端末だけに復元します。{personal && "同期は停止し、再開前に差分を確認します。"}</p>
@@ -50,23 +60,26 @@ function Backup({ profile, knowledge, restore, apply }: { profile: Profile; know
         e.target.value = "";
         if (!file) return;
         try {
-          const { knowledge: edition, knowledgeKey: ignored, sync: ignoredSync, ...input } = JSON.parse(await file.text());
-          validate(input);
-          if (edition !== undefined && !validKnowledge(edition)) throw Error();
-          setImported(edition);
-          setPending(input);
+          const result=previewBackup(await file.text());
+          setFrom(result.from);
+          setImported(result.edition);
+          setPending(result.profile);
         }
-        catch { setError("形式、版、ID、値を確認してください。現在の保存内容は変更していません。"); }
+        catch (err) {
+          const reason=err instanceof Error && !(err instanceof SyntaxError || err instanceof TypeError) ? err.message : "形式、版、ID、値を確認してください。";
+          setError(reason+" 現在の保存内容は変更していません。");
+        }
       }}/>
       {error && <p role="alert">{error}</p>}
       {pending && <div className="notice">
+        {from && <p>旧版 {from.slice(0,12)} から {profile.masterVersion.slice(0,12)} へ移行します。旧版の攻略情報は適用せず、この端末の適用版を維持します。</p>}
         <p>変更対象 {diff(pending).length}枚（{diff(pending).join("、") || "変更なし"}）・ 復元後の所持 {Object.keys(pending.owned).length}枚</p>
         <p>Pアイドル {Object.keys(pending.idolStates).length}種類 ・ {idolFor(pending.lastSelection.idolId).title} ・ {goals[pending.lastSelection.goal]}</p>
         <p>育成状態 {JSON.stringify(pending.idolStates) === JSON.stringify(profile.idolStates) ? "変更なし" : "変更あり"} ・
           編成条件 {JSON.stringify(pending.lastSelection) === JSON.stringify(profile.lastSelection) ? "変更なし" : "変更あり"}</p>
-        <p>攻略情報　{knowledge?.rules.length ?? 0}件 → {imported?.rules.length ?? 0}件（サーバーの承認履歴は変更しません）</p>
+        {!from && <p>攻略情報　{knowledge?.rules.length ?? 0}件 → {imported?.rules.length ?? 0}件（サーバーの承認履歴は変更しません）</p>}
         <button onClick={() => setPending(undefined)}>キャンセル</button>
-        <button className="primary" onClick={() => restore(pending,imported).catch(() => setError("復元できません。現在の入力内容や空き容量を確認してから再試行してください。"))}>現在の保存内容を置き換える</button>
+        <button className="primary" onClick={() => restore(pending,imported,!!from).catch(() => setError("復元できません。現在の入力内容や空き容量を確認してから再試行してください。"))}>現在の保存内容を置き換える</button>
       </div>}
     </div>
   </main>;
@@ -100,9 +113,9 @@ export function App() {
   const stages = profile.idolStates[idol.id];
   const fixed = team ?? s.fixed;
 
-  async function commitEdition(next: Profile, edition?: Knowledge, restore = false) {
+  async function commitEdition(next: Profile, edition?: Knowledge, restore = false, keep = false) {
     if (locked && !restore) throw Error("先に保存データを復元してください。");
-    const knowledgeKey = edition ? await cacheEdition(edition) : undefined;
+    const knowledgeKey = keep ? profile.knowledgeKey : edition ? await cacheEdition(edition) : undefined;
     // A request from the knowledge tab can finish after the user edits the inventory.
     if (restore ? latest.current !== profile : latest.current.knowledgeKey !== profile.knowledgeKey)
       throw Error("保存内容が変更されました。最新の状態を確認してください。");
@@ -113,9 +126,9 @@ export function App() {
     if (latest.current!==before) throw Error("保存中に入力が変わりました。");
     latest.current = updated;
     if (!terminal() && previousKey && previousKey !== knowledgeKey) void deleteEdition(previousKey).catch(() => {});
-    setKnowledge(edition && { master:edition.master, version:edition.version, rules:edition.rules });
+    if (!keep) setKnowledge(edition && { master:edition.master, version:edition.version, rules:edition.rules });
     setProfile(updated);
-    setCacheWarning("");
+    if (!keep) setCacheWarning("");
     setError("");
     setLocked(false);
     setSaved(true);
@@ -180,7 +193,7 @@ export function App() {
       {error && <p className="notice" role="alert">{error} <button onClick={() => update(profile)}>再試行</button></p>}
       {cacheWarning && <p className="notice">{cacheWarning}</p>}
       {showKnowledge && tab === "攻略情報" ? <KnowledgePanel current={knowledge} selection={s} apply={data => commitEdition(profile,data)}/> :
-        tab === "保存と復元" ? <Backup profile={profile} knowledge={knowledge} apply={k=>commitEdition(profile,k)} restore={(p,k) => commitEdition(p,k,true)}/> :
+        tab === "保存と復元" ? <Backup profile={profile} knowledge={knowledge} apply={k=>commitEdition(profile,k)} restore={(p,k,keep) => commitEdition(p,k,true,keep)}/> :
         tab === "手持ち" ? <Inventory profile={profile} update={update} done={() => navigate(tabs[0])}/> :
         <main className="planner">
           <aside className="sheet">

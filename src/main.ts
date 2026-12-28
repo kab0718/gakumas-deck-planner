@@ -14,6 +14,9 @@ const nav = document.querySelector("nav")!;
 const documentText = [specification, roadmap, sources, implementation, technology, migration]
   .map((text, index) => index === 0 ? text : text.replace(/^# .+\n/, ""))
   .join("\n")
+  .replaceAll("](roadmap.md#実用化の優先順位)", "](#section-8)")
+  .replaceAll("](evaluation-audit.md)", "](https://github.com/kab0718/gakumas-deck-planner/blob/main/docs/evaluation-audit.md)")
+  .replaceAll("](knowledge-manual-verification.md)", "](https://github.com/kab0718/gakumas-deck-planner/blob/main/docs/knowledge-manual-verification.md)")
   .replaceAll("](roadmap.md)", "](#section-8)")
   .replaceAll("](master-data-sources.md)", "](#section-10)")
   .replaceAll("](implementation.md)", "](#section-11)")
