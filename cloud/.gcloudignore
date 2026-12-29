@@ -21,3 +21,4 @@ shared/src/*
 !shared/backend/repository.ts
 !shared/src/conditions.ts
 !tasks.mjs
+!gemini.mjs

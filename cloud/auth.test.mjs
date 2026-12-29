@@ -263,7 +263,7 @@ test("queue outage, resume, duplicate delivery, partial results, retries and app
   }};
   const api=createApi(db,{},undefined,undefined,dispatch,extractor);
   const server=sampleServer(async jwt=>jwt==="owner",api).listen(0,"127.0.0.1");
-  const service=worker(createApi(db,{},undefined,undefined,dispatch,extractor),"analysis").listen(0,"127.0.0.1");
+  const service=worker(createApi(db,{},undefined,undefined,dispatch,extractor),"analysis",async()=>true).listen(0,"127.0.0.1");
   t.after(()=>{server.close();service.close();});
   await Promise.all([once(server,"listening"),once(service,"listening")]);
   const host="127.0.0.1:"+server.address().port;
