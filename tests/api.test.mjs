@@ -213,6 +213,28 @@ test("目標不一致・目標変更・非同期抽出中の参照・中断再�
   const resumed=await call();
   assert.equal(resumed.runs[0].status,"partial");
   assert.equal(resumed.runs[0].results.length,2);
+  const missingUsage=await repo.load("hif-test-1");
+  missingUsage.runs.unshift({
+    id:++missingUsage.sequence,requestKey:"interrupted2",sourceIds:[slow.id],status:"running",force:true,
+    results:[],createdAt:new Date().toISOString(),extractor:"fixture",modelVersion:"offline-fixture-v1",
+    promptVersion:"extract-v1",usage:{apiCalls:0},
+  });
+  await repo.save("hif-test-1",missingUsage);
+  await call("/runs/"+missingUsage.runs[0].id+"/resume",{},202);
+  await drain();
+  assert.equal((await call()).runs[0].usage.estimatedYen,0);
   const capped=setup({cost:2,budget:1,extract:extractor.extract},repo);
   await capped.call("/runs",{sourceIds:[slow.id],requestKey:"overbudget1"},422);
+});
+
+test("Geminiの予算予約は並行処理でも上限を守り、同一受付を重複させない",{skip:!db},async()=>{
+  const {ledger}=await import("../cloud/gemini.mjs");
+  const collection="budget-"+crypto.randomUUID();
+  const reserve=ledger({collection:()=>db.collection(collection),runTransaction:fn=>db.runTransaction(fn)});
+  const results=await Promise.all(["a","b"].map(key=>reserve(key,3,3)));
+  assert.equal(results.filter(v=>v===null).length,1);
+  assert.equal(results.filter(v=>v==="budget_exceeded").length,1);
+  const winner=results[0]===null?"a":"b";
+  assert.equal(await reserve(winner,3,6),"billing_unknown");
+  assert.equal((await db.collection(collection).doc("gemini").get()).get("reservedYen"),3);
 });

@@ -263,7 +263,7 @@ test("queue outage, resume, duplicate delivery, partial results, retries and app
   }};
   const api=createApi(db,{},undefined,undefined,dispatch,extractor);
   const server=sampleServer(async jwt=>jwt==="owner",api).listen(0,"127.0.0.1");
-  const service=worker(createApi(db,{},undefined,undefined,dispatch,extractor),"analysis").listen(0,"127.0.0.1");
+  const service=worker(createApi(db,{},undefined,undefined,dispatch,extractor),"analysis",async()=>true).listen(0,"127.0.0.1");
   t.after(()=>{server.close();service.close();});
   await Promise.all([once(server,"listening"),once(service,"listening")]);
   const host="127.0.0.1:"+server.address().port;
@@ -373,5 +373,6 @@ test("resuming a running batch restores dispatchedAt on worker start and expires
   const r0=done.runs[0].results.find(r=>r.sourceId===sourceIds[0]);
   const r1=done.runs[0].results.find(r=>r.sourceId===sourceIds[1]);
   assert.equal(r0.errorKind,"billing_unknown");
+  assert.equal(done.sources.find(s=>s.id===sourceIds[0]).error,"呼び出しの完了を確認できません。");
   assert.equal(r1.status,"pending");
 });

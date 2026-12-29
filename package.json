@@ -22,7 +22,7 @@
     "emulator": "java -jar .local/emulators/cloud-firestore-emulator-v1.19.8.jar --host 127.0.0.1 --port 8787 --project_id demo-gakumas --single_project_mode true --rules firestore.rules",
     "import:master": "FIRESTORE_EMULATOR_HOST=127.0.0.1:8787 node scripts/master.mjs",
     "build:cloud": "npm run check && vite build --mode cloud --outDir cloud/public && node scripts/check-cloud.mjs",
-    "test:cloud": "npm run build:cloud && node --test cloud/auth.test.mjs"
+    "test:cloud": "npm run build:cloud && node --test cloud/*.test.mjs"
   },
   "devDependencies": {
     "@google-cloud/firestore": "^9.4.1",

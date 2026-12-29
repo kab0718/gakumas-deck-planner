@@ -1,0 +1,201 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {once} from "node:events";
+import {gemini,ledger} from "./gemini.mjs";
+import {verifyCaller,worker} from "./mock.mjs";
+import {createApi,memory} from "./shared/backend/knowledge.ts";
+
+const env={AI_MODEL:"gemini-test",GEMINI_API_KEY:"fake",AI_ENABLED:"1",AI_BUDGET_YEN:"3",
+  AI_INPUT_YEN_PER_MILLION:"1000",AI_OUTPUT_YEN_PER_MILLION:"2000",AI_MAX_OUTPUT_TOKENS:"500",
+  AI_MAX_INPUT_TOKENS:"2000",AI_TOOL_YEN:"0",AI_ALLOWED_HOSTS:"example.com,www.youtube.com"};
+const article={url:"https://example.com/test",kind:"article",title:"記事",goal:"qualifier_stable"};
+const video={...article,url:"https://www.youtube.com/watch?v=abcdefghijk",kind:"youtube"};
+const master={revision:"a".repeat(40),cards:{A:{name:"確認A",max:50,plan:"sense"},B:{name:"確認B",max:60,plan:"sense"}},idols:{}};
+const details=[{modality:"VIDEO",tokenCount:400}];
+function response(source,patch={},fetched=true) {
+  const rule={url:source.url,goal:source.goal,cardId:"A",cardName:"確認A",modeId:"hif",slot:"helper",planId:"sense",
+    reason:"試験用",direction:"recommend",minLevel:40,position:"0:42",
+    partner:{cardId:"B",cardName:"確認B",slot:"owned",minLevel:1},...patch};
+  return Response.json({usageMetadata:{promptTokensDetails:fetched ? details : []},candidates:[{
+    finishReason:"STOP",content:{parts:[{text:JSON.stringify(rule)}]},
+    urlContextMetadata:{urlMetadata:[{retrievedUrl:source.url,urlRetrievalStatus:fetched ? "URL_RETRIEVAL_STATUS_SUCCESS":"URL_RETRIEVAL_STATUS_ERROR"}]}
+  }]});
+}
+function setup(source=article,generate=()=>response(source),config=env,count=()=>Response.json({totalTokens:500,promptTokensDetails:details})){
+  const calls=[],reserved=new Map();
+  const db={collection:()=>({doc:path=>({path,collection:()=>({doc:path=>({path})})})}),
+    runTransaction:fn=>fn({get:async ref=>({exists:reserved.has(ref.path),get:k=>reserved.get(ref.path)?.[k]}),
+      set:(ref,v)=>reserved.set(ref.path,v)})};
+  const engine=gemini(config,ledger(db),async(url,options)=>{
+    if (options.method==="GET") return Response.json({name:"models/gemini-test",inputTokenLimit:2000,outputTokenLimit:1000});
+    const payload=JSON.parse(options.body);
+    assert.equal(options.headers["x-goog-api-key"],"fake");
+    assert.ok(!options.body.includes("private-profile"));
+    if (url.endsWith(":countTokens")) return count();
+    calls.push(payload);
+    return generate();
+  });
+  return {calls,engine,reserved,run:(id="key")=>engine.extract(source,{...master,profile:"private-profile"},id)};
+}
+test("no key or budget, unknown estimate, excess or repeated reservation prevents generation",async()=>{
+  for (const [config,kind] of [[{}, "ai_disabled"],[{...env,AI_BUDGET_YEN:"0"},"ai_disabled"],
+    [{...env,AI_BUDGET_YEN:"0x10"},"ai_disabled"],[{...env,AI_MODEL:"gemini-.."},"ai_disabled"],
+    [{...env,AI_MAX_INPUT_TOKENS:"1999"},"estimate_unknown"],[{...env,AI_MAX_OUTPUT_TOKENS:"1001"},"estimate_unknown"],
+    [{...env,AI_BUDGET_YEN:"2"},"budget_exceeded"],[{...env,AI_INPUT_YEN_PER_MILLION:""},"estimate_unknown"],
+    [{...env,AI_TOOL_YEN:""},"estimate_unknown"],[{...env,AI_TOOL_YEN:" "},"estimate_unknown"]]){
+    const t=setup(article,undefined,config);
+    assert.equal((await t.run()).errorKind,kind);
+    assert.equal(t.calls.length,0);
+  }
+  const t=setup();
+  assert.equal((await t.run()).reservedYen,3);
+  assert.equal((await t.run()).errorKind,"billing_unknown");
+  assert.equal((await t.run("second")).errorKind,"budget_exceeded");
+  assert.equal(t.calls.length,1);
+  assert.deepEqual(t.calls[0].tools,[{urlContext:{}}]);
+  const unknown=setup(video,undefined,env,()=>Response.json({totalTokens:100}));
+  assert.equal((await unknown.run()).errorKind,"estimate_unknown");
+  assert.equal(unknown.calls.length,0);
+  const nullCount=setup(article,undefined,env,()=>Response.json(null));
+  assert.equal((await nullCount.run()).errorKind,"estimate_unknown");
+  assert.equal(nullCount.calls.length,0);
+});
+test("video and article require fetch evidence, matching citation and validated card conditions",async()=>{
+  const v=setup(video,undefined,{...env,AI_ALLOWED_HOSTS:"Example.COM, www.youtube.com"});
+  const result=await v.run();
+  assert.equal(result.rule.partner.cardId,"B");
+  assert.equal(v.calls[0].contents[0].parts[0].fileData.fileUri,video.url);
+  assert.equal(result.reservedYen,2);
+  const noPartner=await setup(article,()=>response(article,{partner:null})).run();
+  assert.equal(noPartner.errorKind,undefined);
+  assert.equal(noPartner.rule.partner,undefined);
+  for (const badSource of [
+    {...article,url:"not-a-url"},
+    {...article,url:"https://evil.example/test"},
+    {...article,url:"https://example.com/test?"},
+    {...article,kind:"other"},
+  ]) {
+    const bad=setup(badSource);
+    assert.equal((await bad.run()).errorKind,"invalid_input");
+    assert.equal(bad.calls.length,0);
+  }
+  for (const source of [video,article])
+    assert.equal((await setup(source,()=>response(source,{},false)).run()).errorKind,"fetch_error");
+  assert.equal((await setup(article,()=>Response.json({candidates:[{
+    finishReason:"STOP",content:{parts:[{text:"{}"}]},
+    urlContextMetadata:{urlMetadata:[{retrievedUrl:article.url,urlRetrievalStatus:"URL_RETRIEVAL_STATUS_SUCCESS"}]}
+  }]})).run()).errorKind,"invalid_input");
+  for (const [patch,kind] of [[{goal:"final_high"},"goal_mismatch"],[{url:video.url},"url_mismatch"],
+    [{cardId:"Z"},"unknown_card"],[{cardName:"??"},"unknown_card"],[{minLevel:51},"invalid_input"],
+    [{minLevel:1.5},"invalid_input"],[{position:""},"invalid_input"],
+    [{modeId:"nia"},"invalid_input"],[{planId:"logic"},"invalid_input"],[{slot:"both"},"invalid_input"],
+    [{direction:"neutral"},"invalid_input"],[{extra:"nope"},"invalid_input"],
+    [{partner:{cardId:"Z",cardName:"確認Z",slot:"owned",minLevel:1}},"unknown_card"],
+    [{partner:{cardId:"B",cardName:"確認B",slot:"helper",minLevel:1}},"invalid_input"],
+    [{partner:{cardId:"A",cardName:"確認A",slot:"owned",minLevel:1}},"invalid_input"],
+    [{partner:{cardId:"B",cardName:"確認B",slot:"owned",minLevel:61}},"invalid_input"],
+    [{partner:"bad"},"invalid_input"]])
+    assert.equal((await setup(article,()=>response(article,patch)).run()).errorKind,kind);
+});
+test("preflight timeout, rate limit, generation interrupted after reservation",async()=>{
+  const timeout=()=>{throw new DOMException("timeout","TimeoutError");};
+  assert.equal((await setup(article,undefined,env,timeout).run()).errorKind,"timeout");
+  assert.equal((await setup(article,()=>new Response(null,{status:429})).run()).errorKind,"rate_limit");
+  const t=setup(article,timeout);
+  assert.equal((await t.run()).errorKind,"billing_unknown");
+  assert.equal((await t.run()).errorKind,"billing_unknown");
+  assert.equal(t.calls.length,1);
+});
+test("worker checks verified caller and audience",async t=>{
+  const verify=verifyCaller({ANALYSIS_AUDIENCE:"worker",ANALYSIS_INVOKER:"queue@example.com"},
+    {verifyIdToken:async({idToken,audience})=>({getPayload:()=>({aud:audience,email:idToken,email_verified:true})})});
+  assert.equal(await verify(),false);
+  assert.equal(await verify("Bearer other@example.com"),false);
+  assert.equal(await verify("Bearer queue@example.com"),true);
+  let authCalls=0;
+  const server=worker({processTask:async()=>{}},"analysis",async h=>{authCalls++;return h==="Bearer ok";}).listen(0,"127.0.0.1");
+  t.after(()=>server.close());
+  await once(server,"listening");
+  const base="http://127.0.0.1:"+server.address().port;
+  assert.equal((await fetch(base+"/analysis",{method:"GET"})).status,403);
+  assert.equal((await fetch(base+"/analysis",{method:"POST",headers:{"X-CloudTasks-QueueName":"wrong"}})).status,403);
+  assert.equal(authCalls,0);
+  assert.equal((await fetch(base+"/analysis",{method:"POST",headers:{"X-CloudTasks-QueueName":"analysis"}})).status,403);
+  assert.equal(authCalls,1);
+  assert.equal((await fetch(base+"/analysis",{method:"POST",headers:{"X-CloudTasks-QueueName":"analysis",Authorization:"Bearer ok"},body:"x".repeat(1025)})).status,413);
+  assert.equal((await fetch(base+"/analysis",{method:"POST",headers:{"X-CloudTasks-QueueName":"analysis",Authorization:"Bearer ok"},body:"{"})).status,400);
+});
+test("resume skips completed sources, records deletion, and a new goal needs approval",async()=>{
+  const repo=memory(),tasks=[];
+  let source=article;
+  const t=setup(article,()=>response(source),{...env,AI_BUDGET_YEN:"12"});
+  const open=()=>createApi([master],repo,undefined,t.engine,true,async task=>tasks.push(task));
+  const call=async (action="",body)=>{
+    const res=await open()(new Request("https://example.org/api/knowledge"+action+"?master="+master.revision,{
+      method:body?"POST":"GET",headers:{"X-Planner":"knowledge","Content-Type":"application/json"},
+      body:body && JSON.stringify(body)}));
+    assert.ok(res.ok,action+" "+res.status);
+    return res.json();
+  };
+  const [first]=(await call("/sources",source)).sources;
+  const [second]=(await call("/sources",{...source,url:"https://example.com/deleted"})).sources;
+  await call("/runs",{sourceIds:[first.id,second.id],requestKey:"first-run"});
+  const saved=await repo.load(master.revision);
+  saved.sources=saved.sources.filter(s=>s.id!==second.id);
+  await repo.save(master.revision,saved);
+  await open().processTask(tasks[0]);
+  const state=await call();
+  assert.equal(state.runs[0].results[1].title,"削除済みの情報源");
+  const approved=await call("/"+state.updates[0].id+"/approve",{base:0});
+  const partial=await repo.load(master.revision);
+  partial.runs[0].status="running";
+  partial.runs[0].results.pop();
+  await repo.save(master.revision,partial);
+  await open().processTask(tasks[0]);
+  assert.equal(t.calls.length,1);
+  source={...article,goal:"final_high"};
+  await call("/sources",source);
+  await call("/runs",{sourceIds:[first.id],requestKey:"second-run"});
+  await open().processTask(tasks[1]);
+  const changed=await call();
+  assert.equal(t.calls.length,2);
+  assert.deepEqual(changed.rules,approved.rules);
+  assert.equal(changed.updates[0].rule.goal,"final_high");
+  assert.equal(changed.updates[0].status,"pending");
+  await call("/sources",article);
+  const stale=await call();
+  assert.equal(stale.updates[0].status,"failed");
+  assert.equal(stale.updates[0].errorKind,"goal_mismatch");
+  for (const action of ["retry","approve"]) {
+    const res=await open()(new Request("https://example.org/api/knowledge/"+stale.updates[0].id+"/"+action+"?master="+master.revision,{
+      method:"POST",headers:{"X-Planner":"knowledge","Content-Type":"application/json"},body:JSON.stringify({base:stale.version})}));
+    assert.ok([409,404].includes(res.status));
+  }
+  assert.deepEqual((await call()).rules,approved.rules);
+});
+
+test("disabling AI after acceptance ends the batch without sending requests",async()=>{
+  const repo=memory(),tasks=[],t=setup();
+  const api=createApi([master],repo,undefined,t.engine,true,async task=>tasks.push(task));
+  const post=async (path,body)=>{
+    const res=await api(new Request("https://example.org/api/knowledge"+path+"?master="+master.revision,{
+      method:"POST",headers:{"X-Planner":"knowledge","Content-Type":"application/json"},body:JSON.stringify(body)}));
+    assert.ok(res.ok);
+    return res.json();
+  };
+  const {sources}=await post("/sources",article);
+  const sourceIds=sources.map(s=>s.id);
+  await post("/runs",{sourceIds,requestKey:"before-disable"});
+  const disabled=createApi([master],repo,undefined,gemini({},()=>assert.fail()),true);
+  await disabled.processTask(tasks[0]);
+  const state=await repo.load(master.revision);
+  assert.equal(state.runs[0].status,"failed");
+  assert.equal(state.runs[0].results[0].errorKind,"configuration_changed");
+  assert.equal(t.calls.length,0);
+  await post("/runs",{sourceIds,requestKey:"after-enable"});
+  assert.equal(tasks.length,2);
+  const higherLimit=setup(article,undefined,{...env,AI_BUDGET_YEN:"100"});
+  await createApi([master],repo,undefined,higherLimit.engine,true).processTask(tasks[1]);
+  assert.equal((await repo.load(master.revision)).runs[0].results[0].errorKind,"configuration_changed");
+  assert.equal(higherLimit.calls.length,0);
+});

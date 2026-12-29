@@ -5,7 +5,7 @@ for (const name of await readdir(root,{recursive:true})) {
   if (name==="assets" && (await lstat(file)).isDirectory()) continue;
   if (!(await lstat(file)).isFile() || !/^(index\.html|assets\/[\w.-]+\.(js|css))$/.test(name))
     throw Error("Unexpected file: "+name);
-  if (/X-Gakumas|__personal|BEGIN PRIVATE KEY|技術選定記録|段階5A|recent-hif|s_card-\d-|i_card-[a-z]+-\d/i.test(await readFile(file,"utf8")))
+  if (/X-Gakumas|GEMINI_API_KEY|x-goog-api-key|generativelanguage\.googleapis\.com|__personal|BEGIN PRIVATE KEY|技術選定記録|段階5A|recent-hif|s_card-\d-|i_card-[a-z]+-\d/i.test(await readFile(file,"utf8")))
     throw Error("Unexpected content: "+name);
 }
 

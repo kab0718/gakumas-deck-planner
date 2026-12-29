@@ -1,3 +1,4 @@
+import {policy} from "./gemini.mjs";
 import {taskDispatcher} from "./tasks.mjs";
 import {Firestore} from "@google-cloud/firestore";
 import {GoogleAuth} from "google-auth-library";
@@ -13,7 +14,7 @@ const project=process.env.GOOGLE_CLOUD_PROJECT;
 const hash="998c3514f2e38c2f11283f813f223a6561629b6c55b0e9bde352c65c9ebf783f";
 const index=rows=>Object.fromEntries(rows.map(row=>[row.id,row]));
 
-function createDatabase(){
+export function createDatabase(){
   if (!/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(project ?? "")) throw Error("Set GOOGLE_CLOUD_PROJECT to a valid project ID");
   return new Firestore({projectId:project,ignoreUndefinedProperties:true});
 }
@@ -29,8 +30,8 @@ export function createApi(db=createDatabase(),auth=new GoogleAuth({
       headers=>headers.get("X-Planner")==="sync");
     const collection="knowledge";
     // A fixture recommendation must never enter a personal approval queue.
-    const disabled={name:"disabled",modelVersion:"ai-disabled",budget:0,cost:0,extract:async()=>({errorKind:"ai_disabled"})};
-    const analysis=extractor ?? (meta.version===version ? undefined : disabled);
+    const disabled={...policy(process.env),extract:async()=>({errorKind:"ai_disabled"})};
+    const analysis=meta.version===version ? (extractor?.name ? undefined : extractor) : extractor ?? disabled;
     const knowledge=createKnowledge([master],repository(db,collection,seed),undefined,analysis,true,dispatch);
     async function currentEdition() {
       const ref=db.collection(collection).doc(meta.version);

@@ -2,19 +2,35 @@
 // Queue headers are routing checks, never a substitute for Cloud Run authentication.
 import {createServer} from "node:http";
 import {pathToFileURL} from "node:url";
-import {createApi} from "./data.mjs";
+import {createApi,createDatabase} from "./data.mjs";
+import {OAuth2Client} from "google-auth-library";
+import {gemini,ledger} from "./gemini.mjs";
 
-export function worker(api,queue) {
+export function verifyCaller(env,client=new OAuth2Client()) {
+  const audience=env.ANALYSIS_AUDIENCE, email=env.ANALYSIS_INVOKER;
+  return async header=>{
+    if (!audience || !email || !header?.startsWith("Bearer ")) return false;
+    try {
+      const ticket=await client.verifyIdToken({idToken:header.slice(7),audience});
+      const claims=ticket.getPayload();
+      return claims?.email_verified===true && claims.email===email && claims.aud===audience;
+    } catch { return false; }
+  };
+}
+
+export function worker(api,queue,authorize=verifyCaller(process.env)) {
   return createServer(async(req,res)=>{
-    if (!queue || req.method!=="POST" || req.headers["x-cloudtasks-queuename"]!==queue)
+    if (!queue || req.method!=="POST" || req.headers["x-cloudtasks-queuename"]!==queue || !await authorize(req.headers.authorization))
       return res.writeHead(403).end();
     const chunks=[];
     let size=0;
-    for await (const chunk of req) {
-      size+=chunk.length;
-      if (size>1024) return res.writeHead(413).end();
-      chunks.push(chunk);
-    }
+    try {
+      for await (const chunk of req) {
+        size+=chunk.length;
+        if (size>1024) return res.writeHead(413).end();
+        chunks.push(chunk);
+      }
+    } catch { if (!res.writableEnded && !res.destroyed) res.writeHead(400).end(); return; }
     let body;
     try { body=JSON.parse(Buffer.concat(chunks).toString()); }
     catch { return res.writeHead(400).end(); }
@@ -27,7 +43,9 @@ export function worker(api,queue) {
   });
 }
 
-if (import.meta.url===pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
   const queue=process.env.ANALYSIS_QUEUE_NAME || "analysis-mock";
-  worker(createApi(),queue).listen(Number(process.env.PORT || 8080),"0.0.0.0");
+  const db=createDatabase();
+  const extractor=gemini(process.env,ledger(db));
+  worker(createApi(db,undefined,undefined,undefined,null,extractor),queue).listen(Number(process.env.PORT || 8080),"0.0.0.0");
 }

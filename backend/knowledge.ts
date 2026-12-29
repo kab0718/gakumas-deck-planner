@@ -9,7 +9,7 @@ type Draft = { id:number; requestKey:string; rule:Memo & {sourceId?:string}; sta
 type Outcome = { goal?:Rule["goal"]; sourceId:number; title:string; url:string; status:string; updateIds:number[];
   errorKind?:string; problem?:string; skipped?:boolean };
 type Dispatch = (task:{master:string;id:number;requestKey:string;attempt:number})=>Promise<void>;
-type Run = { claim?:{sourceId:number;started:string}; attempt?:number; dispatchedAt?:string; retryOf?:number; id:number; requestKey:string; sourceIds:number[]; status:string; force:boolean; results:Outcome[];
+type Run = { budgetYen?:number; claim?:{sourceId:number;started:string}; attempt?:number; dispatchedAt?:string; retryOf?:number; id:number; requestKey:string; sourceIds:number[]; status:string; force:boolean; results:Outcome[];
   createdAt:string; finishedAt?:string; extractor:string; modelVersion:string; promptVersion:string;
   usage:{apiCalls:number; estimatedYen:number} };
 type Edition = { id:number; created_at:string; rules:Rule[] };
@@ -34,7 +34,7 @@ export function memory():Repository {
 export type Extractor = {
   name?:string; modelVersion?:string;
   cost:number; budget:number;
-  extract:(source:Readonly<Source>,master:Master)=>Promise<{rule?:Memo; errorKind?:string; fingerprint?:string}>;
+  extract:(source:Readonly<Source>,master:Master,key?:string)=>Promise<{called?:boolean;reservedYen?:number;rule?:Memo; errorKind?:string; fingerprint?:string}>;
 };
 const examples = [
   {url:"https://www.youtube.com/watch?v=g72Mvj8o5fU",title:"検証用動画",goal:"qualifier_stable"},
@@ -210,21 +210,34 @@ export function createApi(masters:Master[], repo:Repository=memory(),
                 if (claimed) {
                   claimed.status="failed";
                   claimed.errorKind="billing_unknown";
+                  claimed.error="呼び出しの完了を確認できません。";
                 }
                 await repo.save(m.revision,data);
                 if (claimedId===sid) return "skip" as const;
+              }
+              if (run.modelVersion!==(extractor.modelVersion ?? "offline-fixture-v1") ||
+                  run.extractor!==(extractor.name ?? "fixture") ||
+                  (run.extractor==="gemini" && run.budgetYen!==extractor.budget)) {
+                source.status="failed";
+                source.errorKind="configuration_changed";
+                source.error="解析設定が変更されました。設定を確認し、新しく更新を開始してください。";
+                run.results.push({sourceId:sid,url:source.url,goal:source.goal,title:source.title,status:"failed",
+                  errorKind:source.errorKind,problem:source.error,updateIds:[]});
+                await repo.save(m.revision,data);
+                return "skip" as const;
               }
               run.claim={sourceId:sid,started:now()};
               if (!run.dispatchedAt) run.dispatchedAt=now();
               await repo.save(m.revision,data);
             }
-            return {...source};
+            return {source:{...source},jobKey:JSON.stringify([m.revision,run.requestKey,sid])};
           });
           if (target==="stop") return;
           if (target==="skip") continue;
+          const {source:targetSource,jobKey}=target;
           let outcome:Awaited<ReturnType<Extractor["extract"]>>;
           try {
-            outcome=await extractor.extract({...target},m);
+            outcome=await extractor.extract({...targetSource},m,jobKey);
           } catch { outcome={errorKind:"billing_unknown"}; }
           const commit=()=>serial(async()=>{
             const data=await repo.load(m.revision);
@@ -233,25 +246,29 @@ export function createApi(masters:Master[], repo:Repository=memory(),
             if (!run || run.status!=="running" || run.results.some(r=>r.sourceId===sid)) return;
             const source=data.sources.find(s=>s.id===sid);
             delete run.claim;
-            if (extractor.cost>0) run.usage.apiCalls=(run.usage.apiCalls ?? 0)+1;
-            const item:Outcome={sourceId:sid,goal:target.goal,url:target.url,title:target.title,status:"failed",updateIds:[]};
+            run.usage.estimatedYen=(run.usage.estimatedYen ?? 0)+(outcome.reservedYen ?? 0);
+            if (outcome.called || extractor.cost>0) run.usage.apiCalls=(run.usage.apiCalls ?? 0)+1;
+            const item:Outcome={sourceId:sid,goal:targetSource.goal,url:targetSource.url,title:targetSource.title,status:"failed",updateIds:[]};
             run.results.push(item);
             if (source) source.lastCheckedAt=now();
             if (outcome.errorKind || !outcome.rule) {
               item.errorKind=outcome.errorKind ?? "fetch_error";
               item.problem="解析を完了できませんでした。";
+            } else if (cloud && outcome.rule.url!==targetSource.url) {
+              item.errorKind="url_mismatch";
+              item.problem="対象URLが一致しません。";
             } else if (!run.force && outcome.fingerprint && outcome.fingerprint===source?.fingerprint) {
               item.status="unchanged";
               item.skipped=true;
             } else {
               let rule:Memo|undefined;
-              try { rule=clean({...outcome.rule,url:target.url}); }
+              try { rule=clean({...outcome.rule,url:targetSource.url}); }
               catch {
                 item.errorKind="invalid_input";
                 item.problem="抽出結果の形式を確認してください。";
               }
               if (rule) {
-                if (rule.goal!==target.goal) {
+                if (rule.goal!==targetSource.goal) {
                   item.errorKind="invalid_input";
                   item.problem="指定した目標と抽出結果の目標が一致しません。";
                 } else {
@@ -333,7 +350,7 @@ export function createApi(masters:Master[], repo:Repository=memory(),
           ...publicItem(r),
           stalled:stalled(r),retryable:activeRun(r) ? [] : retryable(r),
         })),otherMasters,examples:cloud ? [] : examples,
-        extractor:{mode:dispatch ? "tasks" : cloud ? "manual":"fixture",aiEnabled:false,maxSourcesPerRun:5,maxCostYen:extractor.budget,
+        extractor:{mode:dispatch ? "tasks" : cloud ? "manual":"fixture",aiEnabled:extractor.name==="gemini",maxSourcesPerRun:5,maxCostYen:extractor.budget,
           estimatedYenPerSource:extractor.cost,modelVersion:extractor.modelVersion ?? "offline-fixture-v1",promptVersion:"extract-v1"}};
     }
     if (method==="GET" && !action) return Response.json(await state());
@@ -346,6 +363,10 @@ export function createApi(masters:Master[], repo:Repository=memory(),
       if (cloud) check(draft,m);
       else jobs.push(["manual",draft.id]);
       return draft;
+    }
+    function requireMatchingSource(d:Draft) {
+      if (cloud && d.runId!==undefined && !data.sources.some(s=>s.id===d.sourceRecordId &&
+          s.url===d.rule.url && s.goal===d.rule.goal)) throw new Failure(409,"情報源が削除されたか、目標が変わりました。再解析してください。");
     }
     let status=200, body:unknown;
     const match=/^\/(\d+)\/(approve|dismiss|retry)$/.exec(action);
@@ -363,7 +384,19 @@ export function createApi(masters:Master[], repo:Repository=memory(),
       const existing=data.sources.find(s=>s.url===url);
       if (existing) {
         if (cloud && data.runs.some(r=>activeRun(r) && r.sourceIds.includes(existing.id))) throw new Failure(409);
-        if (existing.goal!==goal) delete existing.fingerprint;
+        if (existing.goal!==goal) {
+          delete existing.fingerprint;
+          if (cloud) {
+            existing.status="unfetched";
+            delete existing.error;
+            delete existing.errorKind;
+            for (const d of data.updates) if (d.sourceRecordId===existing.id && d.status==="pending") {
+              d.status="failed";
+              d.errorKind="goal_mismatch";
+              d.problem="目標変更前の候補です。新しい目標で再解析してください。";
+            }
+          }
+        }
         Object.assign(existing,{title,goal});
       } else data.sources.unshift({id:++data.sequence,title,url,goal,status:"unfetched",
         kind:url.startsWith("https://www.youtube.com/") ? "youtube":"article"});
@@ -372,7 +405,12 @@ export function createApi(masters:Master[], repo:Repository=memory(),
       const source=requireItem(data.sources.find(s=>s.id===Number(sourceRemove[1])));
       if (data.runs.some(r=>["queued","running"].includes(r.status) && r.sourceIds.includes(source.id))) throw new Failure(409);
       data.sources=data.sources.filter(s=>s!==source);
-      for (const d of data.updates) if (d.sourceRecordId===source.id) delete d.sourceRecordId;
+      for (const d of data.updates) if (d.sourceRecordId===source.id) {
+        delete d.sourceRecordId;
+        if (cloud && d.status==="pending") {
+          d.status="failed"; d.errorKind="fetch_error"; d.problem="削除済みの情報源です。";
+        }
+      }
     } else if (resume) {
       const run=requireItem(data.runs.find(v=>v.id===Number(resume[1])));
       if (!["queued","running"].includes(run.status)) throw new Failure(409);
@@ -401,11 +439,11 @@ export function createApi(masters:Master[], repo:Repository=memory(),
         if (b.force!==undefined && typeof b.force!=="boolean") throw new Failure(422);
         const reserved=data.runs.reduce((n,r)=>n+(Number.isFinite(r.usage?.estimatedYen) ? r.usage.estimatedYen : 0),0);
         const estimatedYen=selected.length*extractor.cost;
-        if (reserved+estimatedYen>extractor.budget) throw new Failure(422,"更新費用が上限を超えます。");
+        if (!cloud && reserved+estimatedYen>extractor.budget) throw new Failure(422,"更新費用が上限を超えます。");
         if (dispatch && data.runs.some(r=>activeRun(r) && r.sourceIds.some(id=>selected.includes(id)))) throw new Failure(409);
         for (const id of selected) requireItem(data.sources.find(s=>s.id===id)).status="queued";
         run={id:++data.sequence,requestKey:key,...(retry ? {retryOf:Number(retry[1])}:{}),status:"queued",sourceIds:selected,force:!!retry || b.force===true,
-          results:[],createdAt:now(),extractor:extractor.name ?? "fixture",modelVersion:extractor.modelVersion ?? "offline-fixture-v1",
+          results:[],createdAt:now(),budgetYen:extractor.budget,extractor:extractor.name ?? "fixture",modelVersion:extractor.modelVersion ?? "offline-fixture-v1",
           promptVersion:"extract-v1",usage:{apiCalls:0,estimatedYen}};
         data.runs.unshift(run);
         jobs.push(["run",run.id]);
@@ -426,6 +464,7 @@ export function createApi(masters:Master[], repo:Repository=memory(),
         data.updates=data.updates.filter(x=>x!==d);
       } else {
         if (d.status==="failed") {
+          requireMatchingSource(d);
           d.status="queued"; delete d.problem; delete d.errorKind;
           if (cloud) check(d,m);
           else jobs.push(["manual",d.id]);
@@ -444,6 +483,7 @@ export function createApi(masters:Master[], repo:Repository=memory(),
         const selected=match ? [Number(match[1])] : ids(b.ids).sort((a,b)=>a-b);
         for (const id of selected) {
           const d=requireItem(data.updates.find(v=>v.id===id && v.status==="pending"));
+          requireMatchingSource(d);
           if (problem(d.rule,m)) throw new Failure(422);
           d.status="approved";
           const source=data.sources.find(s=>s.id===d.sourceRecordId);
