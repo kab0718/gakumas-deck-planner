@@ -213,6 +213,16 @@ test("目標不一致・目標変更・非同期抽出中の参照・中断再�
   const resumed=await call();
   assert.equal(resumed.runs[0].status,"partial");
   assert.equal(resumed.runs[0].results.length,2);
+  const missingUsage=await repo.load("hif-test-1");
+  missingUsage.runs.unshift({
+    id:++missingUsage.sequence,requestKey:"interrupted2",sourceIds:[slow.id],status:"running",force:true,
+    results:[],createdAt:new Date().toISOString(),extractor:"fixture",modelVersion:"offline-fixture-v1",
+    promptVersion:"extract-v1",usage:{apiCalls:0},
+  });
+  await repo.save("hif-test-1",missingUsage);
+  await call("/runs/"+missingUsage.runs[0].id+"/resume",{},202);
+  await drain();
+  assert.equal((await call()).runs[0].usage.estimatedYen,0);
   const capped=setup({cost:2,budget:1,extract:extractor.extract},repo);
   await capped.call("/runs",{sourceIds:[slow.id],requestKey:"overbudget1"},422);
 });

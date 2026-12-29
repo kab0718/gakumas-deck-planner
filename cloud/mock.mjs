@@ -20,15 +20,17 @@ export function verifyCaller(env,client=new OAuth2Client()) {
 
 export function worker(api,queue,authorize=verifyCaller(process.env)) {
   return createServer(async(req,res)=>{
-    if (!await authorize(req.headers.authorization) || !queue || req.method!=="POST" || req.headers["x-cloudtasks-queuename"]!==queue)
+    if (!queue || req.method!=="POST" || req.headers["x-cloudtasks-queuename"]!==queue || !await authorize(req.headers.authorization))
       return res.writeHead(403).end();
     const chunks=[];
     let size=0;
-    for await (const chunk of req) {
-      size+=chunk.length;
-      if (size>1024) return res.writeHead(413).end();
-      chunks.push(chunk);
-    }
+    try {
+      for await (const chunk of req) {
+        size+=chunk.length;
+        if (size>1024) return res.writeHead(413).end();
+        chunks.push(chunk);
+      }
+    } catch { if (!res.writableEnded && !res.destroyed) res.writeHead(400).end(); return; }
     let body;
     try { body=JSON.parse(Buffer.concat(chunks).toString()); }
     catch { return res.writeHead(400).end(); }
@@ -41,7 +43,7 @@ export function worker(api,queue,authorize=verifyCaller(process.env)) {
   });
 }
 
-if (import.meta.url===pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
   const queue=process.env.ANALYSIS_QUEUE_NAME || "analysis-mock";
   const db=createDatabase();
   const extractor=gemini(process.env,ledger(db));

@@ -210,6 +210,7 @@ export function createApi(masters:Master[], repo:Repository=memory(),
                 if (claimed) {
                   claimed.status="failed";
                   claimed.errorKind="billing_unknown";
+                  claimed.error="呼び出しの完了を確認できません。";
                 }
                 await repo.save(m.revision,data);
                 if (claimedId===sid) return "skip" as const;
@@ -229,13 +230,14 @@ export function createApi(masters:Master[], repo:Repository=memory(),
               if (!run.dispatchedAt) run.dispatchedAt=now();
               await repo.save(m.revision,data);
             }
-            return {...source,jobKey:JSON.stringify([m.revision,run.requestKey,sid])};
+            return {source:{...source},jobKey:JSON.stringify([m.revision,run.requestKey,sid])};
           });
           if (target==="stop") return;
           if (target==="skip") continue;
+          const {source:targetSource,jobKey}=target;
           let outcome:Awaited<ReturnType<Extractor["extract"]>>;
           try {
-            outcome=await extractor.extract({...target},m,target.jobKey);
+            outcome=await extractor.extract({...targetSource},m,jobKey);
           } catch { outcome={errorKind:"billing_unknown"}; }
           const commit=()=>serial(async()=>{
             const data=await repo.load(m.revision);
@@ -244,15 +246,15 @@ export function createApi(masters:Master[], repo:Repository=memory(),
             if (!run || run.status!=="running" || run.results.some(r=>r.sourceId===sid)) return;
             const source=data.sources.find(s=>s.id===sid);
             delete run.claim;
-            run.usage.estimatedYen+=outcome.reservedYen ?? 0;
+            run.usage.estimatedYen=(run.usage.estimatedYen ?? 0)+(outcome.reservedYen ?? 0);
             if (outcome.called || extractor.cost>0) run.usage.apiCalls=(run.usage.apiCalls ?? 0)+1;
-            const item:Outcome={sourceId:sid,goal:target.goal,url:target.url,title:target.title,status:"failed",updateIds:[]};
+            const item:Outcome={sourceId:sid,goal:targetSource.goal,url:targetSource.url,title:targetSource.title,status:"failed",updateIds:[]};
             run.results.push(item);
             if (source) source.lastCheckedAt=now();
             if (outcome.errorKind || !outcome.rule) {
               item.errorKind=outcome.errorKind ?? "fetch_error";
               item.problem="解析を完了できませんでした。";
-            } else if (cloud && outcome.rule.url!==target.url) {
+            } else if (cloud && outcome.rule.url!==targetSource.url) {
               item.errorKind="url_mismatch";
               item.problem="対象URLが一致しません。";
             } else if (!run.force && outcome.fingerprint && outcome.fingerprint===source?.fingerprint) {
@@ -260,13 +262,13 @@ export function createApi(masters:Master[], repo:Repository=memory(),
               item.skipped=true;
             } else {
               let rule:Memo|undefined;
-              try { rule=clean({...outcome.rule,url:target.url}); }
+              try { rule=clean({...outcome.rule,url:targetSource.url}); }
               catch {
                 item.errorKind="invalid_input";
                 item.problem="抽出結果の形式を確認してください。";
               }
               if (rule) {
-                if (rule.goal!==target.goal) {
+                if (rule.goal!==targetSource.goal) {
                   item.errorKind="invalid_input";
                   item.problem="指定した目標と抽出結果の目標が一致しません。";
                 } else {
@@ -364,7 +366,7 @@ export function createApi(masters:Master[], repo:Repository=memory(),
     }
     function requireMatchingSource(d:Draft) {
       if (cloud && d.runId!==undefined && !data.sources.some(s=>s.id===d.sourceRecordId &&
-          s.url===d.rule.url && s.goal===d.rule.goal)) throw new Failure(409,"情報源の目標が変わりました。再解析してください。");
+          s.url===d.rule.url && s.goal===d.rule.goal)) throw new Failure(409,"情報源が削除されたか、目標が変わりました。再解析してください。");
     }
     let status=200, body:unknown;
     const match=/^\/(\d+)\/(approve|dismiss|retry)$/.exec(action);

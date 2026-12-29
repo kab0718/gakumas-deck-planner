@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import {once} from "node:events";
 import {gemini,ledger} from "./gemini.mjs";
-import {verifyCaller} from "./mock.mjs";
+import {verifyCaller,worker} from "./mock.mjs";
 import {createApi,memory} from "./shared/backend/knowledge.ts";
 
 const env={AI_MODEL:"gemini-test",GEMINI_API_KEY:"fake",AI_ENABLED:"1",AI_BUDGET_YEN:"3",
@@ -38,8 +39,10 @@ function setup(source=article,generate=()=>response(source),config=env,count=()=
 }
 test("no key or budget, unknown estimate, excess or repeated reservation prevents generation",async()=>{
   for (const [config,kind] of [[{}, "ai_disabled"],[{...env,AI_BUDGET_YEN:"0"},"ai_disabled"],
+    [{...env,AI_BUDGET_YEN:"0x10"},"ai_disabled"],[{...env,AI_MODEL:"gemini-.."},"ai_disabled"],
     [{...env,AI_MAX_INPUT_TOKENS:"1999"},"estimate_unknown"],[{...env,AI_MAX_OUTPUT_TOKENS:"1001"},"estimate_unknown"],
-    [{...env,AI_BUDGET_YEN:"2"},"budget_exceeded"],[{...env,AI_INPUT_YEN_PER_MILLION:""},"estimate_unknown"]]){
+    [{...env,AI_BUDGET_YEN:"2"},"budget_exceeded"],[{...env,AI_INPUT_YEN_PER_MILLION:""},"estimate_unknown"],
+    [{...env,AI_TOOL_YEN:""},"estimate_unknown"],[{...env,AI_TOOL_YEN:" "},"estimate_unknown"]]){
     const t=setup(article,undefined,config);
     assert.equal((await t.run()).errorKind,kind);
     assert.equal(t.calls.length,0);
@@ -53,18 +56,45 @@ test("no key or budget, unknown estimate, excess or repeated reservation prevent
   const unknown=setup(video,undefined,env,()=>Response.json({totalTokens:100}));
   assert.equal((await unknown.run()).errorKind,"estimate_unknown");
   assert.equal(unknown.calls.length,0);
+  const nullCount=setup(article,undefined,env,()=>Response.json(null));
+  assert.equal((await nullCount.run()).errorKind,"estimate_unknown");
+  assert.equal(nullCount.calls.length,0);
 });
 test("video and article require fetch evidence, matching citation and validated card conditions",async()=>{
-  const v=setup(video);
+  const v=setup(video,undefined,{...env,AI_ALLOWED_HOSTS:"Example.COM, www.youtube.com"});
   const result=await v.run();
   assert.equal(result.rule.partner.cardId,"B");
   assert.equal(v.calls[0].contents[0].parts[0].fileData.fileUri,video.url);
   assert.equal(result.reservedYen,2);
+  const noPartner=await setup(article,()=>response(article,{partner:null})).run();
+  assert.equal(noPartner.errorKind,undefined);
+  assert.equal(noPartner.rule.partner,undefined);
+  for (const badSource of [
+    {...article,url:"not-a-url"},
+    {...article,url:"https://evil.example/test"},
+    {...article,url:"https://example.com/test?"},
+    {...article,kind:"other"},
+  ]) {
+    const bad=setup(badSource);
+    assert.equal((await bad.run()).errorKind,"invalid_input");
+    assert.equal(bad.calls.length,0);
+  }
   for (const source of [video,article])
     assert.equal((await setup(source,()=>response(source,{},false)).run()).errorKind,"fetch_error");
+  assert.equal((await setup(article,()=>Response.json({candidates:[{
+    finishReason:"STOP",content:{parts:[{text:"{}"}]},
+    urlContextMetadata:{urlMetadata:[{retrievedUrl:article.url,urlRetrievalStatus:"URL_RETRIEVAL_STATUS_SUCCESS"}]}
+  }]})).run()).errorKind,"invalid_input");
   for (const [patch,kind] of [[{goal:"final_high"},"goal_mismatch"],[{url:video.url},"url_mismatch"],
     [{cardId:"Z"},"unknown_card"],[{cardName:"??"},"unknown_card"],[{minLevel:51},"invalid_input"],
-    [{minLevel:1.5},"invalid_input"],[{position:""},"invalid_input"]])
+    [{minLevel:1.5},"invalid_input"],[{position:""},"invalid_input"],
+    [{modeId:"nia"},"invalid_input"],[{planId:"logic"},"invalid_input"],[{slot:"both"},"invalid_input"],
+    [{direction:"neutral"},"invalid_input"],[{extra:"nope"},"invalid_input"],
+    [{partner:{cardId:"Z",cardName:"確認Z",slot:"owned",minLevel:1}},"unknown_card"],
+    [{partner:{cardId:"B",cardName:"確認B",slot:"helper",minLevel:1}},"invalid_input"],
+    [{partner:{cardId:"A",cardName:"確認A",slot:"owned",minLevel:1}},"invalid_input"],
+    [{partner:{cardId:"B",cardName:"確認B",slot:"owned",minLevel:61}},"invalid_input"],
+    [{partner:"bad"},"invalid_input"]])
     assert.equal((await setup(article,()=>response(article,patch)).run()).errorKind,kind);
 });
 test("preflight timeout, rate limit, generation interrupted after reservation",async()=>{
@@ -76,12 +106,24 @@ test("preflight timeout, rate limit, generation interrupted after reservation",a
   assert.equal((await t.run()).errorKind,"billing_unknown");
   assert.equal(t.calls.length,1);
 });
-test("worker checks verified caller and audience",async()=>{
+test("worker checks verified caller and audience",async t=>{
   const verify=verifyCaller({ANALYSIS_AUDIENCE:"worker",ANALYSIS_INVOKER:"queue@example.com"},
     {verifyIdToken:async({idToken,audience})=>({getPayload:()=>({aud:audience,email:idToken,email_verified:true})})});
   assert.equal(await verify(),false);
   assert.equal(await verify("Bearer other@example.com"),false);
   assert.equal(await verify("Bearer queue@example.com"),true);
+  let authCalls=0;
+  const server=worker({processTask:async()=>{}},"analysis",async h=>{authCalls++;return h==="Bearer ok";}).listen(0,"127.0.0.1");
+  t.after(()=>server.close());
+  await once(server,"listening");
+  const base="http://127.0.0.1:"+server.address().port;
+  assert.equal((await fetch(base+"/analysis",{method:"GET"})).status,403);
+  assert.equal((await fetch(base+"/analysis",{method:"POST",headers:{"X-CloudTasks-QueueName":"wrong"}})).status,403);
+  assert.equal(authCalls,0);
+  assert.equal((await fetch(base+"/analysis",{method:"POST",headers:{"X-CloudTasks-QueueName":"analysis"}})).status,403);
+  assert.equal(authCalls,1);
+  assert.equal((await fetch(base+"/analysis",{method:"POST",headers:{"X-CloudTasks-QueueName":"analysis",Authorization:"Bearer ok"},body:"x".repeat(1025)})).status,413);
+  assert.equal((await fetch(base+"/analysis",{method:"POST",headers:{"X-CloudTasks-QueueName":"analysis",Authorization:"Bearer ok"},body:"{"})).status,400);
 });
 test("resume skips completed sources, records deletion, and a new goal needs approval",async()=>{
   const repo=memory(),tasks=[];
