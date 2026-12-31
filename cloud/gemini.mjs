@@ -24,10 +24,12 @@ export function ledger(db) {
   async function active(tx,guard) {
     const meta=await tx.get(db.collection("knowledge").doc(guard.revision));
     const settings=meta.get("automation");
-    return settings?.epoch===guard.epoch && settings.paused===false;
+    if (settings?.epoch!==guard.epoch || settings.latestId!==guard.id || guard.expired()) return false;
+    const run=await tx.get(db.collection("knowledge").doc(guard.revision).collection("automaticRuns").doc(String(guard.id)));
+    return run.get("status")==="running";
   }
   const reserve=(key,amount,budget,guard)=>db.runTransaction(async tx=>{
-    // Serialize paid work with an owner's stop or restore, including during countTokens.
+    // Serialize paid work with a restore or timeout, including during countTokens.
     if (guard && !await active(tx,guard)) return "stopped";
     const entry=reservation(key);
     const used=(await tx.get(ref)).get("reservedYen") ?? 0;
@@ -50,7 +52,13 @@ export function ledger(db) {
     tx.set(ref,{reservedYen:used-amount},{merge:true});
     return true;
   });
-  return {reserve,releaseRejected,current:guard=>db.runTransaction(tx=>active(tx,guard))};
+  async function available(amount,budget) {
+    return db.runTransaction(async tx=>{
+      const used=(await tx.get(ref)).get("reservedYen") ?? 0;
+      return positive(amount) && positive(budget) && nonNegative(used) && used<=budget-amount;
+    });
+  }
+  return {reserve,releaseRejected,available,current:guard=>db.runTransaction(tx=>active(tx,guard))};
 }
 
 export async function readResponse(res) {

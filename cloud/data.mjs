@@ -1,3 +1,4 @@
+import {automaticUpdates} from "./automatic.mjs";
 import {policy} from "./gemini.mjs";
 import {taskDispatcher} from "./tasks.mjs";
 import {Firestore} from "@google-cloud/firestore";
@@ -21,7 +22,7 @@ export function createDatabase(){
 
 export function createApi(db=createDatabase(),auth=new GoogleAuth({
   scopes:["https://www.googleapis.com/auth/devstorage.read_only"]}),
-  revision=process.env.PRIVATE_VERSION,sha=process.env.PRIVATE_SHA256,dispatch=taskDispatcher(),extractor) {
+  revision=process.env.PRIVATE_VERSION,sha=process.env.PRIVATE_SHA256,dispatch=taskDispatcher(),extractor,updates) {
   if ((revision || sha) && (!/^[a-f0-9]{40}$/.test(revision) || !/^[a-f0-9]{64}$/.test(sha)))
     throw Error("Invalid private master configuration");
   function services(meta,cards,idols,seed=[]) {
@@ -33,7 +34,10 @@ export function createApi(db=createDatabase(),auth=new GoogleAuth({
     const disabled={...policy(process.env),extract:async()=>({errorKind:"ai_disabled"})};
     const analysis=meta.version===version ? (extractor?.name ? undefined : extractor) : extractor ?? disabled;
     const repo=repository(db,collection,seed);
-    const knowledge=createKnowledge([master],repo,undefined,analysis,true,dispatch);
+    let service;
+    const refresh=()=>service ??= (updates ?? automaticUpdates(db,process.env))(master,repo,dispatch);
+    const knowledge=createKnowledge([master],repo,undefined,analysis,true,dispatch,
+      meta.version===version ? undefined : key=>refresh().request(key));
     async function currentEdition() {
       const ref=db.collection(collection).doc(meta.version);
       const edition=await db.runTransaction(async tx=>{
@@ -45,7 +49,7 @@ export function createApi(db=createDatabase(),auth=new GoogleAuth({
       });
       return {id:edition.id,created_at:edition.created_at,rules:edition.rules,master:meta.version,version:edition.id};
     }
-    return {sync,knowledge,currentEdition,master,repo};
+    return {sync,knowledge,currentEdition,refresh};
   }
   let personal;
   async function loadPersonal(){
@@ -125,11 +129,13 @@ export function createApi(db=createDatabase(),auth=new GoogleAuth({
       default:return res.writeHead(404).end();
     }
   };
-  return Object.assign(handle,{async scheduled(update,time) {
-    if (!revision || !update) return;
-    const {master,repo}=await loadPersonal();
-    await update(master,repo,time);
-  },async processTask(task) {
+  return Object.assign(handle,{async processTask(task) {
+    if (task.kind==="refresh") {
+      if (revision && task.master===revision && task.attempt===0)
+        await (await loadPersonal()).refresh().process(task);
+      return;
+    }
+    if (task.kind!==undefined) throw Error("Unknown task type");
     const selected=task.master===version ? await load() :
       revision && task.master===revision ? await loadPersonal() : undefined;
     if (!selected) throw Error("Unknown task master");

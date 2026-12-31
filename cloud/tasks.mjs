@@ -15,7 +15,7 @@ export function taskDispatcher(env=process.env,auth=new GoogleAuth({
     const name=queue+"/tasks/"+createHash("sha256").update(body).digest("hex");
     try {
       await auth.request({url:"https://cloudtasks.googleapis.com/v2/"+queue+"/tasks",
-        method:"POST",timeout:5000,data:{task:{name,httpRequest:{
+        method:"POST",timeout:5000,data:{task:{name,...(task.kind==="refresh" ? {dispatchDeadline:"1200s"}:{}),httpRequest:{
           httpMethod:"POST",url:url+"/analysis",headers:{"Content-Type":"application/json"},
           body:Buffer.from(body).toString("base64"),oidcToken:{serviceAccountEmail:caller,audience:url}
         }}}});
