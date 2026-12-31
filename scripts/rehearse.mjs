@@ -2,6 +2,7 @@ import {readFileSync} from "node:fs";
 import {resolve} from "node:path";
 import assert from "node:assert/strict";
 import {connect,repository} from "../backend/emulator.ts";
+import {empty} from "../backend/knowledge.ts";
 import {localMasters} from "./rehearsal.mjs";
 import {readPersonal} from "./personal.mjs";
 import {validConditions} from "../src/conditions.ts";
@@ -60,7 +61,7 @@ const imports=masters.map(m=>{
     assert.ok(validConditions(r,{card:id=>master.cards[id],idol:id=>master.idols[id]}));
   }
   const sequence=Math.max(0,...[...sources,...runs,...updates,...editions].map(r=>r.id));
-  return {legacyId:m.id,revision:m.revision,data:{sequence,sources,runs,updates,editions}};
+  return {legacyId:m.id,revision:m.revision,data:{...empty(),sequence,sources,runs,updates,editions}};
 });
 const db=connect();
 try {
@@ -73,7 +74,7 @@ try {
       assert.equal(meta.get("legacyId"),legacyId);
       assert.deepEqual(previous,data,"移行先に差分があります。新しい試験環境を使用してください。");
     } else {
-      assert.deepEqual(previous,{sequence:0,sources:[],runs:[],updates:[],editions:[]});
+      assert.deepEqual(previous,empty());
       await repo.save(revision,Object.assign(previous,data));
       await ref.update({legacyId});
     }

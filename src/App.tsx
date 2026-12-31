@@ -185,7 +185,7 @@ export function App() {
           const before=latest.current;
           if (before.knowledgeKey!==profile.knowledgeKey) return;
           const edition=await updatedEdition(before);
-          if (edition && latest.current===before) await commitEdition(before,edition);
+          if (edition && latest.current.knowledgeKey===before.knowledgeKey) await commitEdition(before,edition);
         }} commit={async (next,base)=>{
           const before=latest.current;
           await persist(next,base);

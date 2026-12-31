@@ -60,7 +60,8 @@ if (process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
   const account=ledger(db);
   const extractor=gemini(process.env,account);
   const update=scheduledUpdate(process.env,account,extractor);
-  const schedule=update && {job:process.env.AUTO_JOB,update,
-    authorize:verifyCaller({...process.env,ANALYSIS_INVOKER:process.env.AUTO_INVOKER})};
+  const schedule=update && process.env.AUTO_JOB && process.env.AUTO_INVOKER &&
+    process.env.AUTO_INVOKER!==process.env.ANALYSIS_INVOKER ? {job:process.env.AUTO_JOB,update,
+    authorize:verifyCaller({...process.env,ANALYSIS_INVOKER:process.env.AUTO_INVOKER})} : null;
   worker(createApi(db,undefined,undefined,undefined,null,extractor),queue,undefined,schedule).listen(Number(process.env.PORT || 8080),"0.0.0.0");
 }

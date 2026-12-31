@@ -5,14 +5,17 @@ const positive=value=>/^[1-9]\d*$/.test(value ?? "") && Number.isSafeInteger(Num
 const result=(source,reason)=>({url:source.url,reason});
 const providers=["article","youtube"];
 const stopErrors=new Set(["payment_required","billing_unknown","budget_exceeded","rate_limit","timeout","stopped"]);
+const unattemptedErrors=new Set(["payment_required","budget_exceeded","rate_limit","stopped"]);
+const unknownPublisher=/^(unknown|anonymous|none|na|null|undefined|不明|なし|無し|不詳|匿名|名無し|著者不明|作者不明|発信者不明|未記載|非公開)$/i;
 
 function verify(source,extracted,master,now) {
   const {rule,attribution}=extracted;
   if (!rule) return extracted.errorKind ?? "invalid_input";
   const issue=problem(rule,master);
   if (issue) return issue[0];
+  const pub=normalized(attribution?.publisher ?? "");
   if (rule.goal!==source.goal || rule.url!==source.url || !attribution?.original ||
-      !normalized(attribution.publisher) || /^(unknown|不明|なし|不詳)$/i.test(normalized(attribution.publisher)))
+      !pub || unknownPublisher.test(pub) || !normalized(rule.reason))
     return "unverified_source";
   if (source.kind==="youtube") {
     if (!/^(?:\d{1,2}:[0-5]\d|\d{1,3}):[0-5]\d$/.test(rule.position)) return "unverified_source";
@@ -21,17 +24,18 @@ function verify(source,extracted,master,now) {
     const date=Date.parse(attribution.date);
     if (!fresh(date,now) || new Date(date).toISOString().slice(0,10)!==attribution.date) return "古い情報または日付不明";
   }
-  return {rule,owner:source.owner,publisher:digest(normalized(attribution.publisher)),
+  return {rule,owner:source.owner,publisher:digest(pub),
     titleKey:source.titleKey,change:source.change,checked:now,
     published:source.kind==="youtube" ? source.stamp :
       Math.min(source.stamp ?? Infinity,Date.parse(attribution.date))};
 }
 
 // Only the latest observation may vote. A failed recheck supersedes old evidence.
+// Preserve verified evidence and failure attempts from failed runs to avoid duplicate billing and starvation.
 function recent(data,goal,now) {
   const cache=new Map(), attempts=new Map();
   for (const run of data.automaticRuns) {
-    if (run.goal!==goal || run.status!=="completed" || run.epoch!==data.automation.epoch) continue;
+    if (run.goal!==goal || !["completed","failed"].includes(run.status) || run.epoch!==data.automation.epoch) continue;
     for (const {url,evidence,attempted} of run.results) {
       if (!url || (!attempted && !evidence) || attempts.has(url)) continue;
       attempts.set(url,evidence?.checked ?? Date.parse(run.started));
@@ -51,7 +55,7 @@ async function modify(repo,revision,change) {
       await repo.save(revision,data);
       return data;
     } catch (e) {
-      if (!(e instanceof Failure && e.status===409) || attempt>=2) throw e;
+      if (!(e instanceof Failure && e.status===409) || attempt>=4) throw e;
     }
   }
 }
@@ -62,18 +66,23 @@ function decide(data,report,rows) {
   let automatic=active?.automatic ?? [];
   let changed=false;
   const manual=rules.filter(r=>!automatic.includes(r.url));
-  const done=new Set();
+  const activeRows=[];
   for (const row of rows) {
+    if (manual.some(r=>r.url===row.url && r.goal===row.evidence.rule.goal)) row.reason="手動修正を優先";
+    else activeRows.push(row);
+  }
+  const done=new Set();
+  for (const row of activeRows) {
     const {rule}=row.evidence;
     const key=recommendationKey(rule);
     if (done.has(key)) continue;
     done.add(key);
-    const group=rows.filter(v=>recommendationKey(v.evidence.rule)===key);
+    const group=activeRows.filter(v=>recommendationKey(v.evidence.rule)===key);
     const mark=reason=>group.forEach(v=>{v.reason=reason;});
-    if (rows.some(v=>overlaps(rule,v.evidence.rule) && recommendationKey(v.evidence.rule)!==key)) {
+    if (activeRows.some(v=>overlaps(rule,v.evidence.rule) && recommendationKey(v.evidence.rule)!==key)) {
       mark("条件または推奨が矛盾"); continue;
     }
-    if (manual.some(r=>overlaps(r,rule) || group.some(v=>v.url===r.url))) {
+    if (manual.some(r=>overlaps(r,rule))) {
       mark("手動修正を優先"); continue;
     }
     if (data.automation.blocked.includes(key)) { mark("復帰・解除済み"); continue; }
@@ -100,9 +109,10 @@ function decide(data,report,rows) {
 
 export function scheduledUpdate(env,account,engine,send=fetch) {
   const cost=Number(env.AUTO_SEARCH_YEN);
+  const hosts=(env.AI_ALLOWED_HOSTS ?? "").split(",").map(h=>h.trim()).filter(Boolean);
   if (env.AUTO_ENABLED!=="1" || env.AUTO_RIGHTS_CONFIRMED!=="1" || engine.name!=="gemini" ||
       !engine.configured || !/^[a-f0-9]{40}$/.test(env.AUTO_MASTER_VERSION ?? "") ||
-      !env.BRAVE_SEARCH_API_KEY || !env.YOUTUBE_API_KEY || !env.GEMINI_API_KEY || !env.AI_ALLOWED_HOSTS ||
+      !env.BRAVE_SEARCH_API_KEY || !env.YOUTUBE_API_KEY || !env.GEMINI_API_KEY || !hosts.length ||
       !positive(env.AUTO_SEARCH_YEN) || !engine.budget) return null;
 
   return async (master,repo,now)=>{
@@ -135,7 +145,7 @@ export function scheduledUpdate(env,account,engine,send=fetch) {
           if (sources.has(row.url)) { report.results.push(result(row,"重複URL")); continue; }
           sources.set(row.url,row);
         }
-      } catch { report.results.push({reason:kind+" 検索失敗"}); failed=true; }
+      } catch { report.results.push({reason:kind+" 検索失敗"}); failed=true; break; }
     }
     const candidates=[];
     if (!failed) {
@@ -147,16 +157,23 @@ export function scheduledUpdate(env,account,engine,send=fetch) {
       }
       // Prefer changed, then unseen, then due rechecks. Alternate media within a priority.
       const rank=s=>cache.has(s.url) ? -1 : attempts.get(s.url) ?? 0;
-      const order=queue.map((s,i)=>({s,index:queue.slice(0,i).filter(v=>v.kind===s.kind).length}));
-      order.sort((a,b)=>rank(a.s)-rank(b.s) || a.index-b.index);
+      const order=queue.map((s,i)=>{
+        const tier=rank(s);
+        return {s,tier,index:queue.slice(0,i).filter(v=>v.kind===s.kind && rank(v)===tier).length};
+      });
+      order.sort((a,b)=>a.tier-b.tier || a.index-b.index);
       for (const [i,{s}] of order.entries()) {
         if (i>=6) { report.results.push(result(s,"件数上限")); continue; }
-        if (!await account.current(guard)) break;
+        if (!await account.current(guard)) {
+          report.results.push({reason:"stopped"});
+          failed=true;
+          break;
+        }
         const extracted=await engine.extract(s,master,key+digest(s.url),guard);
         report.reservedYen+=extracted.reservedYen ?? 0;
         const checked=verify(s,extracted,master,now);
         if (typeof checked==="string") {
-          report.results.push({...result(s,checked),attempted:true});
+          report.results.push({...result(s,checked),...(unattemptedErrors.has(checked) ? {} : {attempted:true})});
           if (stopErrors.has(checked)) { failed=true; break; }
         } else candidates.push(checked);
       }
@@ -169,8 +186,10 @@ export function scheduledUpdate(env,account,engine,send=fetch) {
     await modify(repo,master.revision,data=>{
       if (data.automaticRuns[0]?.id!==id) return false;
       const final=structuredClone(report);
-      if (data.automation.epoch!==guard.epoch) final.status="stopped";
-      else if (!failed) decide(data,final,final.results.filter(v=>v.evidence));
+      if (data.automation.epoch!==guard.epoch) {
+        final.status="stopped";
+        for (const item of final.results) if (item.evidence) item.reason="停止のため見送り";
+      } else if (!failed) decide(data,final,final.results.filter(v=>v.evidence));
       data.automaticRuns[0]=final;
       return true;
     });

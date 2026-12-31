@@ -37,6 +37,7 @@ export function SyncPanel({profile,commit,onSynced}:{profile:Profile;onSynced:()
   const [review,setReview]=useState<Review>();
   const [message,setMessage]=useState(base ? "同期を確認中":"同期は未設定です");
   const [busy,setBusy]=useState(false);
+  const [retryTick,setRetryTick]=useState(0);
   const latest=useRef(profile);
   latest.current=profile;
   const mounted=useRef(true);
@@ -113,11 +114,14 @@ export function SyncPanel({profile,commit,onSynced}:{profile:Profile;onSynced:()
     } finally {
       setBusy(false);
       running.current=false;
-      if (retry.current) { retry.current=false; void refresh.current(); }
+      if (retry.current) { retry.current=false; setRetryTick(n=>n+1); }
     }
   }
   const refresh=useRef(sync);
   refresh.current=sync;
+  useEffect(()=>{
+    if (retryTick) void refresh.current();
+  },[retryTick]);
   const fingerprint=JSON.stringify(values(profile));
   useEffect(()=>{
     if (!base) return;

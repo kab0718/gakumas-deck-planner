@@ -190,12 +190,14 @@ export function KnowledgePanel({ current, selection, apply }: Props) {
         const next: State=await request("/automation",{paused:!automation.paused,epoch:automation.epoch});
         if (!validKnowledge(next)) throw Error("攻略情報を確認できません。");
         setData(next);
+        setMessage(next.automation?.paused ? "定期更新を停止しました。" : "定期更新の停止を解除しました。");
       })}>{automation.paused ? "定期更新の停止を解除":"定期更新を停止"}</button>
       {!automation.runs.length && <p>実行履歴はありません。外部サービスは初期設定では無効です。</p>}
       {automation.runs.map(item=><details key={item.id} className="observation">
         <summary>{date(item.started)} ・ {goals[item.goal]} ・ {({
           running:"実行中",interrupted:"中断",failed:"更新失敗",completed:"確認済み",empty:"対象なし",stopped:"停止",
-        } as Record<string,string>)[item.status]}{item.edition && " ・ v"+item.edition} ・ 予約額 {item.reservedYen}円</summary>
+        } as Record<string,string>)[item.status] ?? item.status}{item.edition ? " ・ v"+item.edition : ""} ・ 予約額 {item.reservedYen}円</summary>
+        {!item.results.length && <p>該当する候補はありません。</p>}
         {item.results.map((v,i)=><p key={i}>{errorKindLabel[v.reason] ?? v.reason}
           {v.url && <> ・ <a href={v.url} target="_blank" rel="noreferrer">{v.url}</a></>}
           {v.position && " ・ "+v.position}</p>)}

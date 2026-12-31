@@ -117,6 +117,7 @@ test("authenticated daily job from zero sources to one correction in the deliver
   assert.equal(state.automation.runs[0].reservedYen,7);
   assert.equal(state.automation.runs[0].results.length,2);
   assert.ok(!JSON.stringify(state).includes("evidence"));
+  assert.ok(!JSON.stringify(state).includes("attempted"));
   const profile=sample();
   const download=(path,options)=>fetch("http://"+s.host+path,options);
   const edition=await updatedEdition(profile,download);
@@ -175,12 +176,14 @@ test("same author, channel or copied reasoning cannot corroborate, a later indep
 });
 
 test("no results, search outage and exhausted shared budget preserve the current edition",async t=>{
-  const s=await setup(t,{AI_BUDGET_YEN:"13"});
+  const s=await setup(t,{AI_BUDGET_YEN:"12"});
   const {version}=await s.run();
   s.sources=[];
   assert.equal((await s.run(2)).automation.runs[0].status,"empty");
   s.fail=true;
-  assert.equal((await s.run(2)).automation.runs[0].status,"failed");
+  const outage=await s.run(2);
+  assert.equal(outage.automation.runs[0].status,"failed");
+  assert.equal(outage.automation.runs[0].reservedYen,1);
   s.fail=false;
   s.sources=[article,video];
   const state=await s.run(4);
@@ -188,8 +191,8 @@ test("no results, search outage and exhausted shared budget preserve the current
   assert.equal(s.calls,2);
   assert.equal(state.version,version);
   assert.equal((await s.run(2)).automation.runs[0].reservedYen,0);
-  assert.equal(s.searches,8);
-  for (const patch of [{AI_ENABLED:"0"},{AUTO_ENABLED:"0"},{AUTO_RIGHTS_CONFIRMED:""},{AI_BUDGET_YEN:"0"},{AUTO_SEARCH_YEN:"0"},{AUTO_MASTER_VERSION:"b".repeat(40)},{AI_INPUT_YEN_PER_MILLION:""}]) {
+  assert.equal(s.searches,7);
+  for (const patch of [{AI_ENABLED:"0"},{AUTO_ENABLED:"0"},{AUTO_RIGHTS_CONFIRMED:""},{AI_BUDGET_YEN:"0"},{AUTO_SEARCH_YEN:"0"},{AUTO_MASTER_VERSION:"b".repeat(40)},{AI_INPUT_YEN_PER_MILLION:""},{AI_ALLOWED_HOSTS:" , "}]) {
     const disabled=await setup(t,patch);
     await disabled.run();
     assert.equal(disabled.searches,0);
@@ -301,4 +304,91 @@ test("payment rejection stops the batch and the next run recovers without approv
   const recovered=await s.run(2);
   assert.equal(recovered.rules.length,1);
   assert.equal(recovered.updates.length,0);
+});
+
+test("mid-run failure caches verified evidence and advances past a timing-out source",async t=>{
+  const s=await setup(t);
+  let failSecond=true;
+  s.onCount=async()=>{
+    if (failSecond && s.calls===1) {
+      failSecond=false;
+      throw new DOMException("timeout","TimeoutError");
+    }
+  };
+  const failed=await s.run();
+  assert.equal(failed.automation.runs[0].status,"failed");
+  assert.equal(s.calls,1);
+  // Next run reuses the already-verified article without paying for it again.
+  const recovered=await s.run(2);
+  assert.equal(recovered.rules.length,1);
+  assert.equal(s.calls,2);
+
+  // A permanently timing-out source at the head must not starve unseen sources.
+  const starved=await setup(t);
+  const badUrl="https://example.com/slow";
+  let seenCount=0;
+  starved.sources=[{url:badUrl},article,video];
+  starved.onCount=async()=>{
+    if (seenCount++===0) throw new DOMException("timeout","TimeoutError");
+  };
+  assert.equal((await starved.run()).automation.runs[0].status,"failed");
+  // On the next run, unseen article and video are processed before retrying badUrl.
+  const next=await starved.run(2);
+  assert.equal(next.rules.length,1);
+});
+
+test("priority-tier alternation interleaves articles and videos despite earlier recheck articles",async t=>{
+  const s=await setup(t);
+  const oldArticles=Array.from({length:5},(_,i)=>({url:"https://example.com/old"+i,patch:{cardName:"誤認"}}));
+  s.sources=oldArticles;
+  await s.run();
+  assert.equal(s.calls,5);
+  // Now 5 old articles are rechecks, plus 3 unseen articles and 6 unseen videos.
+  const unseenArticles=[{url:"https://example.com/new0",card:"H1"},
+    {url:"https://example.com/new1",card:"H2"},{url:"https://example.com/new2",card:"H2"}];
+  const unseenVideos=Array.from({length:6},(_,i)=>({id:"vid0000000"+i,card:i===0 ? "H1":"H2"}));
+  s.sources=[...oldArticles,...unseenArticles,...unseenVideos];
+  const state=await s.run(2);
+  assert.equal(s.calls,11);
+  // Unseen tier alternates article/video so both new0 and vid00000000 are examined and corroborate H1.
+  assert.ok(state.rules.some(r=>r.cardId==="H1"));
+});
+
+test("manual override on a URL only suppresses that URL for the same goal and preserves independent sources",async t=>{
+  const s=await setup(t);
+  // Manually approve article URL for H2 on the current goal.
+  const initialGoal=Math.floor(s.now/day)%2 ? "final_high":"qualifier_stable";
+  const draft=await s.get("",{requestKey:"manual-url-override",rule:{
+    url:article.url,title:"手動",position:"第1章",modeId:"hif",goal:initialGoal,planId:"sense",
+    slot:"helper",cardId:"H2",minLevel:40,direction:"recommend",reason:"手動修正"}});
+  await s.get("/"+draft.id+"/approve",{base:0});
+  // article + video alone cannot adopt H1 because article URL is manually overridden for this goal.
+  s.sources=[article,video];
+  assert.equal((await s.run()).rules.map(r=>r.cardId).join(","),"H2");
+  // Adding a second independent source (other.org) allows H1 to be adopted while keeping manual H2 on article.url,
+  // even if the overridden URL's ignored extraction has a conflicting condition or direction for H1.
+  s.sources=[{...article,patch:{direction:"caution"}},{url:"https://other.org/independent"},video];
+  const adopted=await s.run(2);
+  assert.deepEqual(adopted.rules.map(r=>r.cardId).sort(),["H1","H2"]);
+  assert.equal(adopted.rules.find(r=>r.cardId==="H2").sourceId,article.url);
+  assert.notEqual(adopted.rules.find(r=>r.cardId==="H1").sourceId,article.url);
+  assert.equal(adopted.automation.runs[0].results.find(r=>r.url===article.url).reason,"手動修正を優先");
+});
+
+test("placeholder publisher and punctuation-only reason are rejected, and stop between calls marks stopped",async t=>{
+  const s=await setup(t);
+  s.sources=[{...article,author:"著者不明"},{...video,patch:{reason:"！！！"}}];
+  const rejected=await s.run();
+  assert.equal(rejected.version,0);
+  assert.ok(rejected.automation.runs[0].results.every(r=>r.reason==="unverified_source"));
+
+  const stopped=await setup(t);
+  stopped.sources=[article,video];
+  stopped.onCount=async()=>{
+    if (stopped.calls===1) await stopped.get("/automation",{paused:true,epoch:0});
+  };
+  const state=await stopped.run();
+  assert.equal(state.version,0);
+  assert.equal(state.automation.runs[0].status,"stopped");
+  assert.equal(state.automation.runs[0].results[0].reason,"停止のため見送り");
 });

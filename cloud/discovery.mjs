@@ -47,6 +47,6 @@ export async function discover(env,kind,goal,now,send) {
   const body=await readResponse(response);
   const rows=video ? body?.items : body?.web?.results;
   if (!Array.isArray(rows)) throw Error("Invalid search response");
-  const allowed=new Set(env.AI_ALLOWED_HOSTS.split(",").map(h=>h.trim().toLowerCase()));
+  const allowed=new Set(env.AI_ALLOWED_HOSTS.split(",").map(h=>h.trim().toLowerCase()).filter(Boolean));
   return rows.slice(0,10).map(row=>candidate(row,kind,goal,now,allowed));
 }

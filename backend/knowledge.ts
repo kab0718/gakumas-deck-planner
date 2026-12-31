@@ -383,7 +383,7 @@ export function createApi(masters:Master[], repo:Repository=memory(),
       return {master:m.revision,version:data.editions[0]?.id ?? 0,rules:data.editions[0]?.rules ?? [],
         automation:cloud && m.revision!=="hif-test-1" ? {
           paused:data.automation.paused,epoch:data.automation.epoch,
-          runs:data.automaticRuns.map(({results,...run})=>({...run,results:results.map(({evidence:_,...item})=>item)})),
+          runs:data.automaticRuns.map(({results,...run})=>({...run,results:results.map(({evidence:_,attempted:__,...item})=>item)})),
         } : undefined,
         publishedAt:data.editions[0]?.created_at ?? null, previous:data.editions.slice(1,4).map(({id,created_at})=>({id,created_at})),
         updates:data.updates.filter(v=>v.status!=="approved").filter((v,i)=>i<50 || visible.some(r=>r.id===v.runId)).map(publicItem),
