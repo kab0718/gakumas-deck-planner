@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { cards, eligible, plans, personal, displayName, type Card } from "./catalog.ts";
 import {
   applyLimitBreakChange,
@@ -7,14 +7,16 @@ import {
   maxLevelFor,
   orderedRarities,
   orderedTypes,
+  pruneExpandedCards,
   quickLevelsFor,
   shortCardId,
   summarizeCardTraits,
   typeTone,
+  updateExpandedCards,
   type InventorySort,
 } from "./inventory-helpers.ts";
 import type { Owned, Profile } from "./profile.ts";
-import { Cover, Icon, Level, hasLocalPersonalImages } from "./ui.tsx";
+import { Cover, Icon, Level, LimitBreakOptions, hasLocalPersonalImages } from "./ui.tsx";
 
 type Props = { profile: Profile; update: (next: Profile) => void; done: () => void };
 type UndoState = { profile: Profile; label: string };
@@ -39,8 +41,13 @@ export function Inventory({ profile, update, done }: Props) {
   const [plan, setPlan] = useState("");
   const [status, setStatus] = useState<"" | "owned" | "other">("");
   const [sort, setSort] = useState<InventorySort>("default");
+  const [expanded, setExpanded] = useState(new Set<string>());
   const [undo, setUndo] = useState<UndoState>();
   const [adjustedNotice, setAdjustedNotice] = useState<{ id: string; text: string }>();
+
+  useEffect(() => {
+    setExpanded(previous => pruneExpandedCards(previous, owned));
+  }, [owned]);
 
   const confusableMap = useMemo(() => detectConfusableCards(cards), []);
   const traitMap = useMemo(() => new Map(cards.map(c => [c.id, summarizeCardTraits(c)])), []);
@@ -54,6 +61,10 @@ export function Inventory({ profile, update, done }: Props) {
   const registered = shown.filter(c => owned[c.id]);
   const unregistered = shown.filter(c => !owned[c.id]);
   const hasActiveFilter = Boolean(query || rarity || type || plan || status || sort !== "default");
+
+  function showEditors(ids: string[], open: boolean) {
+    setExpanded(previous => updateExpandedCards(previous, ids, open));
+  }
 
   function toggleImages(next: boolean) {
     setShowImages(next);
@@ -76,6 +87,7 @@ export function Inventory({ profile, update, done }: Props) {
   }
 
   function register(card: Card, value: Owned, opts?: { undoLabel?: string; notice?: string }) {
+    if (!owned[card.id]) showEditors([card.id], true);
     const next: Profile = {
       ...profile,
       owned: { ...owned, [card.id]: { ...value, updatedAt: new Date().toISOString() } },
@@ -86,6 +98,7 @@ export function Inventory({ profile, update, done }: Props) {
 
   function remove(ids: string[], undoLabel: string) {
     if (!ids.some(id => owned[id])) return;
+    showEditors(ids, false);
     const next = { ...owned };
     ids.forEach(id => delete next[id]);
     change({
@@ -113,7 +126,7 @@ export function Inventory({ profile, update, done }: Props) {
       <button className="primary" onClick={done}><Icon name="back"/>{personal ? "編成を探す" : "編成に戻る"}</button>
     </div>
     <p className="inventory-help">
-      チェックを入れるとLv1で即時保存します。よく使うLvボタン・±・数値入力（全角可）で現在Lvを調整できます。
+      チェックを入れるとLv1で保存します。「編集」で現在Lvと編成条件を変更できます。
     </p>
     <div className="sheet">
       <div className="filters">
@@ -169,6 +182,13 @@ export function Inventory({ profile, update, done }: Props) {
           remove(registered.map(c => c.id), `所持${registered.length}枚を解除しました`)
         }>所持{registered.length}枚を解除</button>
       </div>
+      {registered.length > 0 && <div className="editor-toolbar">
+        <span>表示中の所持カード（{registered.length}枚）</span>
+        <button type="button" className="link" disabled={registered.every(c => expanded.has(c.id))}
+          onClick={() => showEditors(registered.map(c => c.id), true)}>すべて開く</button>
+        <button type="button" className="link" disabled={registered.every(c => !expanded.has(c.id))}
+          onClick={() => showEditors(registered.map(c => c.id), false)}>すべて閉じる</button>
+      </div>}
       {undo && <div className="undo-bar" role="status">
         <span>{undo.label}</span>
         <button type="button" onClick={() => change(undo.profile)}>取り消す</button>
@@ -183,10 +203,12 @@ export function Inventory({ profile, update, done }: Props) {
           const checked = !!item;
           const max = maxLevelFor(card, item?.limitBreak);
           const fixed = s.fixed.includes(id);
+          const role = fixed ? "fixed" : s.excludeOwned.includes(id) ? "exclude" : "";
+          const open = expanded.has(id);
+          const summary = item && `Lv${item.level} ・ ${fixed ? "固定" : role === "exclude" ? "除外" : "自動"}`;
           const confusable = confusableMap.get(id);
           const traits = traitMap.get(id) ?? [];
           const shortId = shortCardId(id);
-          const presets = quickLevelsFor(card, item?.limitBreak);
 
           return <div className={"inventory-row"+(checked ? " checked" : "")} key={id}>
             <label className="identity">
@@ -221,51 +243,54 @@ export function Inventory({ profile, update, done }: Props) {
               </span>
             </label>
             {item && <div className="card-controls">
-              <div className="card-inputs">
-                <Level
-                  label={displayName(id)+" の現在Lv"}
-                  value={item.level}
-                  max={max}
-                  stepper
-                  commitDelayMs={350}
-                  onChange={level => register(card, { ...item, level })}
-                />
-                <span className="limit-break-wrap">
-                  <select
-                    aria-label={displayName(id)+" の上限解放"}
-                    value={item.limitBreak ?? ""}
-                    onChange={e => {
-                      const limitBreak = e.target.value === "" ? undefined : Number(e.target.value);
-                      const { next, adjusted } = applyLimitBreakChange(item, card, limitBreak);
-                      register(card, next, adjusted ? {
-                        undoLabel: `「${name}」を上限に合わせてLv${next.level}に調整しました`,
-                        notice: `上限に合わせてLv${next.level}に調整`,
-                      } : undefined);
-                    }}>
-                    <option value="">上限未指定</option>
-                    {caps.map((lv, n) => <option value={n} key={n}>{n}凸・上限{lv}</option>)}
-                  </select>
-                  {adjustedNotice?.id === id && <small role="status" className="adjust-note">{adjustedNotice.text}</small>}
-                </span>
-                <select
-                  aria-label={displayName(id)+" の編成条件"}
-                  value={fixed ? "fixed" : s.excludeOwned.includes(id) ? "exclude" : ""}
-                  onChange={e => setRole(id, e.target.value)}>
-                  <option value="">自動</option>
-                  <option value="fixed" disabled={(!fixed && s.fixed.length >= 5) || !eligible(card, s.idolId)}>固定</option>
-                  <option value="exclude">除外</option>
-                </select>
-              </div>
-              <div className="quick-levels" role="group" aria-label={displayName(id)+" のよく使うLv"}>
-                {presets.map(lv => <button
-                  key={lv}
-                  type="button"
-                  className="chip"
-                  aria-pressed={item.level === lv}
-                  onClick={() => register(card, { ...item, level: lv })}>
-                  Lv{lv}
-                </button>)}
-              </div>
+              <button type="button" className="link editor-toggle" aria-expanded={open}
+                aria-label={`${displayName(id)} ${summary} ${open ? "閉じる" : "編集"}`}
+                onClick={() => showEditors([id], !open)}>
+                <span>{summary}</span>
+                {open ? "閉じる" : "編集"}<Icon name="chevron"/>
+              </button>
+              {open && <>
+                <div className="card-inputs">
+                  <Level
+                    label={displayName(id)+" の現在Lv"}
+                    value={item.level}
+                    max={max}
+                    stepper
+                    commitDelayMs={350}
+                    onChange={level => register(card, { ...item, level })}
+                  />
+                  <label className="card-role">編成条件
+                    <select aria-label={displayName(id)+" の編成条件"} aria-describedby={"role-help-"+id} value={role}
+                      onChange={e => setRole(id, e.target.value)}>
+                      <option value="">自動</option>
+                      <option value="fixed" disabled={(!fixed && s.fixed.length >= 5) || !eligible(card, s.idolId)}>固定</option>
+                      <option value="exclude">除外</option>
+                    </select>
+                  </label>
+                </div>
+                <div className="quick-levels" role="group" aria-label={displayName(id)+" のよく使うLv"}>
+                  {quickLevelsFor(card, item.limitBreak).map(lv => <button
+                    key={lv}
+                    type="button"
+                    className="chip"
+                    aria-pressed={item.level === lv}
+                    onClick={() => register(card, { ...item, level: lv })}>
+                    Lv{lv}
+                  </button>)}
+                </div>
+                <small id={"role-help-"+id}>
+                  自動は候補に含め、固定は必ず編成に入れます（最大5枚）。除外は所持のまま候補から外します。
+                </small>
+                <LimitBreakOptions label={displayName(id)+" の上限解放"} caps={caps} value={item.limitBreak}
+                  onChange={limitBreak => {
+                    const { next, adjusted } = applyLimitBreakChange(item, card, limitBreak);
+                    register(card, next, adjusted ? {
+                      undoLabel: `「${name}」を上限に合わせてLv${next.level}に調整しました`,
+                      notice: `上限に合わせてLv${next.level}に調整`,
+                    } : undefined);
+                  }}/>
+                {adjustedNotice?.id === id && <small role="status" className="adjust-note">{adjustedNotice.text}</small>}
+              </>}
             </div>}
           </div>;
         })}

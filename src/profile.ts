@@ -123,6 +123,14 @@ export function save(store: Pick<Storage, "setItem">, profile: Profile) {
   store.setItem(profileKey(), JSON.stringify(profile));
 }
 
+export function helperBreakChange(selection: Selection, id: string, level: number, value?: number) {
+  const helperBreaks = { ...selection.helperBreaks };
+  if (value === undefined) delete helperBreaks[id];
+  else helperBreaks[id] = value;
+  // Keep the displayed level even when it was defaulted from the previous cap.
+  return { helperBreaks, helperLevels: { ...selection.helperLevels, [id]: level } };
+}
+
 export function toInput(profile: Profile, knowledge?: Knowledge) {
   const { idolId, goal, fixed, excludeHelpers, excludeOwned, helperId, helperLevels, samplePool } = profile.lastSelection;
   const pool = cards.filter(card => helperId ? card.id === helperId : !samplePool || ["H1","H2","H3"].includes(card.id));

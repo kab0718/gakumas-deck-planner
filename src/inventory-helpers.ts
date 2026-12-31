@@ -311,6 +311,26 @@ export function parseLevelInput(raw: string, max: number): number | null {
   return value;
 }
 
+export function updateExpandedCards(previous: ReadonlySet<string>, ids: string[], open: boolean) {
+  const next = new Set(previous);
+  for (const id of ids) {
+    if (open) next.add(id);
+    else next.delete(id);
+  }
+  return next;
+}
+
+export function pruneExpandedCards(previous: Set<string>, owned: Readonly<Record<string, unknown>>): Set<string> {
+  for (const id of previous) {
+    if (!Object.hasOwn(owned, id)) {
+      const next = new Set<string>();
+      for (const key of previous) if (Object.hasOwn(owned, key)) next.add(key);
+      return next;
+    }
+  }
+  return previous;
+}
+
 export function maxLevelFor(card: Pick<InventoryCard, "caps" | "max">, limitBreak?: number): number {
   return limitBreak == null ? card.max : card.caps[limitBreak];
 }
