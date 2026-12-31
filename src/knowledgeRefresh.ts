@@ -8,7 +8,7 @@ export const inProgress=(run?:RefreshRun)=>run?.status==="queued" || run?.status
 // Lives for the app session, independently of the currently mounted tab.
 // Only start() can POST. Recovery and online events always read existing state.
 export function refreshMonitor(master:string, applyCurrent:()=>Promise<void>,
-    notify:(state:RefreshState)=>void, send=fetch) {
+    notify:(state:RefreshState)=>void, send=fetch, currentVersion?:()=>number|undefined) {
   let state:RefreshState={};
   let timer:ReturnType<typeof setTimeout> | undefined;
   let busy=false, closed=false, pending=false, undelivered=false;
@@ -41,7 +41,7 @@ export function refreshMonitor(master:string, applyCurrent:()=>Promise<void>,
       if (inProgress(status.last)) {
         update(status);
         delay=2500;
-      } else if (status.version) {
+      } else if (status.version && currentVersion?.()!==status.version) {
         update({...status,saving:true});
         await applyCurrent();
         undelivered=false;

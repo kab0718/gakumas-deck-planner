@@ -3,6 +3,7 @@ import { reconcile } from "./sync.ts";
 import { SyncPanel } from "./SyncPanel.tsx";
 import { Imports } from "./Imports.tsx";
 import { refreshMonitor, type RefreshState } from "./knowledgeRefresh.ts";
+import { createProfileCommitter } from "./profileCommit.ts";
 import { KnowledgePanel } from "./KnowledgePanel.tsx";
 import { type Knowledge } from "./knowledge.ts";
 import { cacheEdition, cachedEdition, deleteEdition } from "./cache.ts";
@@ -93,13 +94,14 @@ export function App() {
   const [restores,setRestores] = useState(0);
   const latest = useRef(initial.profile);
   const [knowledge,setKnowledge] = useState<Knowledge>();
+  const knowledgeRef = useRef<Knowledge | undefined>(undefined);
   const [cacheWarning,setCacheWarning] = useState("");
   useEffect(() => {
     const key = initial.profile.knowledgeKey;
     if (!key) return;
     let live = true;
     const stillCurrent = () => live && latest.current.knowledgeKey === key;
-    cachedEdition(key).then(edition => { if (stillCurrent()) setKnowledge(edition); })
+    cachedEdition(key).then(edition => { if (stillCurrent()) { knowledgeRef.current = edition; setKnowledge(edition); } })
       .catch(() => { if (stillCurrent()) setCacheWarning("攻略情報を復元できないため補正なしで表示しています。攻略情報から再取得できます。"); });
     return () => { live = false; };
   },[initial]);
@@ -114,20 +116,24 @@ export function App() {
   const stages = profile.idolStates[idol.id];
   const fixed = team ?? s.fixed;
 
+  const committer = useRef<ReturnType<typeof createProfileCommitter> | undefined>(undefined);
+  committer.current ??= createProfileCommitter({
+    getLatest: () => latest.current,
+    setLatest: next => { latest.current = next; },
+    persist,
+  });
+
   async function commitEdition(next: Profile, edition?: Knowledge, restore = false, keep = false) {
     if (locked && !restore) throw Error("先に保存データを復元してください。");
-    const knowledgeKey = keep ? profile.knowledgeKey : edition ? await cacheEdition(edition) : undefined;
-    // A request from the knowledge tab can finish after the user edits the inventory.
-    if (restore ? latest.current !== profile : latest.current.knowledgeKey !== profile.knowledgeKey)
-      throw Error("保存内容が変更されました。最新の状態を確認してください。");
-    const previousKey = latest.current.knowledgeKey;
-    const updated = { ...(restore ? next : latest.current), knowledgeKey };
-    const before=latest.current;
-    await persist(updated,restore ? null : undefined);
-    if (latest.current!==before) throw Error("保存中に入力が変わりました。");
-    latest.current = updated;
-    if (!terminal() && previousKey && previousKey !== knowledgeKey) void deleteEdition(previousKey).catch(() => {});
-    if (!keep) setKnowledge(edition && { master:edition.master, version:edition.version, rules:edition.rules });
+    const knowledgeKey = keep ? undefined : edition ? await cacheEdition(edition) : undefined;
+    // Serialize edition, sync, and edit commits so background refresh cannot overwrite synced inventory.
+    const { previousKey, updated } = await committer.current!.edition(restore ? profile : next, knowledgeKey, restore, next, keep);
+    if (!terminal() && previousKey && previousKey !== updated.knowledgeKey) void deleteEdition(previousKey).catch(() => {});
+    if (!keep) {
+      const nextKnowledge = edition && { master:edition.master, version:edition.version, rules:edition.rules };
+      knowledgeRef.current = nextKnowledge;
+      setKnowledge(nextKnowledge);
+    }
     setProfile(updated);
     if (!keep) setCacheWarning("");
     setError("");
@@ -149,7 +155,8 @@ export function App() {
   };
   useEffect(()=>{
     if (import.meta.env.MODE!=="cloud" || !personal || locked) return;
-    const watcher=refreshMonitor(initial.profile.masterVersion,()=>applyCurrent.current(),setRefreshState);
+    const watcher=refreshMonitor(initial.profile.masterVersion,()=>applyCurrent.current(),setRefreshState,
+      fetch,()=>knowledgeRef.current?.version);
     monitor.current=watcher;
     void watcher.check();
     window.addEventListener("online",watcher.check);
@@ -161,17 +168,17 @@ export function App() {
   },[initial,locked]);
 
   async function update(next: Profile) {
-    latest.current = next;
-    setProfile(next);
-    if (locked) return;
+    if (locked) { latest.current = next; setProfile(next); return; }
+    const merged: Profile = { ...next, knowledgeKey: latest.current.knowledgeKey };
+    setProfile(merged);
     setSaved(false);
     try {
-      await persist(next);
-      if (latest.current!==next) return;
+      const committed = await committer.current!.edit(merged);
+      if (!committed) return;
       setSaved(true);
       setError("");
     } catch {
-      if (latest.current===next)
+      if (latest.current===merged)
         setError("保存できませんでした。空き容量とブラウザの設定を確認してください。直前の保存内容は保持しています。");
     }
   }
@@ -207,15 +214,11 @@ export function App() {
       {(import.meta.env.MODE === "cloud" || (import.meta.env.DEV && import.meta.env.MODE === "rehearsal")) && terminal() && !locked && !error &&
         <SyncPanel key={restores} profile={profile} onSynced={async ()=>{
           const before=latest.current;
-          if (before.knowledgeKey!==profile.knowledgeKey) return;
           const edition=await updatedEdition(before);
           if (edition && latest.current.knowledgeKey===before.knowledgeKey) await commitEdition(before,edition);
         }} commit={async (next,base)=>{
-          const before=latest.current;
-          await persist(next,base);
-          if (latest.current!==before) return;
-          latest.current=next;
-          setProfile(next);
+          const merged=await committer.current!.sync(profile,next,base);
+          setProfile(merged);
           setSaved(true);
         }}/>}
       {locked && <p className="notice" role="alert">保存データを読み込めません。元の値を保護するため自動保存を停止し、初期状態で表示しています。「保存と復元」から正常なバックアップを読み込めます。</p>}
