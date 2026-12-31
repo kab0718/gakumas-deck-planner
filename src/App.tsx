@@ -2,6 +2,7 @@ import { previewBackup, updatedEdition, terminal, persist, warning } from "./ter
 import { reconcile } from "./sync.ts";
 import { SyncPanel } from "./SyncPanel.tsx";
 import { Imports } from "./Imports.tsx";
+import { refreshMonitor, type RefreshState } from "./knowledgeRefresh.ts";
 import { KnowledgePanel } from "./KnowledgePanel.tsx";
 import { type Knowledge } from "./knowledge.ts";
 import { cacheEdition, cachedEdition, deleteEdition } from "./cache.ts";
@@ -137,6 +138,28 @@ export function App() {
       navigate(tabs[0]);
     }
   }
+  const [refreshState,setRefreshState]=useState<RefreshState>({});
+  const monitor=useRef<ReturnType<typeof refreshMonitor> | undefined>(undefined);
+  const applyCurrent=useRef<()=>Promise<void>>(async()=>{});
+  applyCurrent.current=async()=>{
+    const before=latest.current;
+    const edition=await updatedEdition(before);
+    if (latest.current.knowledgeKey!==before.knowledgeKey) throw Error("適用版が変わりました。");
+    if (edition) await commitEdition(before,edition);
+  };
+  useEffect(()=>{
+    if (import.meta.env.MODE!=="cloud" || !personal || locked) return;
+    const watcher=refreshMonitor(initial.profile.masterVersion,()=>applyCurrent.current(),setRefreshState);
+    monitor.current=watcher;
+    void watcher.check();
+    window.addEventListener("online",watcher.check);
+    return ()=>{
+      window.removeEventListener("online",watcher.check);
+      watcher.close();
+      monitor.current=undefined;
+    };
+  },[initial,locked]);
+
   async function update(next: Profile) {
     latest.current = next;
     setProfile(next);
@@ -154,6 +177,7 @@ export function App() {
   }
 
   function navigate(next: typeof tab) {
+    if (next==="攻略情報") void monitor.current?.check();
     setTab(next);
     window.scrollTo(0,0);
   }
@@ -197,7 +221,10 @@ export function App() {
       {locked && <p className="notice" role="alert">保存データを読み込めません。元の値を保護するため自動保存を停止し、初期状態で表示しています。「保存と復元」から正常なバックアップを読み込めます。</p>}
       {error && <p className="notice" role="alert">{error} <button onClick={() => update(profile)}>再試行</button></p>}
       {cacheWarning && <p className="notice">{cacheWarning}</p>}
-      {showKnowledge && tab === "攻略情報" ? <KnowledgePanel current={knowledge} selection={s} apply={data => commitEdition(profile,data)}/> :
+      {showKnowledge && tab === "攻略情報" ? <KnowledgePanel
+        refreshState={import.meta.env.MODE==="cloud" && personal ? refreshState : undefined}
+        startRefresh={()=>void monitor.current?.start()} checkRefresh={()=>void monitor.current?.check()}
+        current={knowledge} selection={s} apply={data => commitEdition(profile,data)}/> :
         tab === "保存と復元" ? <Backup profile={profile} knowledge={knowledge} apply={k=>commitEdition(profile,k)} restore={(p,k,keep) => commitEdition(p,k,true,keep)}/> :
         tab === "手持ち" ? <Inventory profile={profile} update={update} done={() => navigate(tabs[0])}/> :
         <main className="planner">

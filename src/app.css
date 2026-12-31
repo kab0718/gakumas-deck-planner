@@ -274,7 +274,7 @@ footer a { color: var(--accent); }
 .knowledge .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .knowledge .sheet button { margin-top: 14px; }
 .observation { border-top: 1px solid var(--line); padding: 16px 0; overflow-wrap: anywhere; }
-.citation a, .source-row a { display: inline; color: var(--accent); text-decoration: underline; white-space: normal; }
+.citation a, .source-row a, .observation a { display: inline; color: var(--accent); text-decoration: underline; white-space: normal; }
 .citation { margin-top: 8px; }
 .knowledge [role=alert] { color: #983432; }
 .sources-sheet { margin-top: 16px; }

@@ -161,7 +161,14 @@ test("cloud manual knowledge, conflicts, three generations and master isolation"
   const source={title:"記事",url:"https://example.com/test",goal:"qualifier_stable"};
   for (const headers of [{"X-Goog-IAP-JWT-Assertion":"other"},{"X-Goog-IAP-JWT-Assertion":""},
     {Origin:"https://other.invalid"},{"X-Planner":"sync"},{"Content-Type":"text/plain"}])
-    await call("/sources",source,403,revision,headers);
+    {
+      await call("/sources",source,403,revision,headers);
+      await call("/refresh",{requestKey:"unauthorized"},403,revision,headers);
+    }
+  await call("/refresh",{requestKey:"sample-test"},404,version);
+  await call("/refresh",{requestKey:"unknown-master"},404,"unknown");
+  await call("/refresh",{requestKey:"short"},422);
+  await call("/automation",{paused:false,epoch:0},404);
   await call("/runs",{},404);
   await call("",undefined,404,"unknown");
   assert.equal((await call()).sources.length,0);
@@ -225,8 +232,11 @@ test("Cloud Tasks sends only identifiers with deterministic task name and OIDC",
   await send(task);await send(task);
   const first=requests[0].data.task;
   assert.equal(first.name,requests[1].data.task.name);
+  assert.equal(first.dispatchDeadline,undefined);
   assert.equal(first.httpRequest.oidcToken.audience,"https://demo.run.app");
   assert.deepEqual(JSON.parse(Buffer.from(first.httpRequest.body,"base64")),task);
+  await send({kind:"refresh",master:version,id:6,requestKey:"refresh-key",attempt:0});
+  assert.equal(requests[2].data.task.dispatchDeadline,"1200s");
   assert.equal(taskDispatcher({}),undefined);
 });
 

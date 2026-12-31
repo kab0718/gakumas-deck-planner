@@ -14,8 +14,9 @@ type Run = { budgetYen?:number; claim?:{sourceId:number;started:string}; attempt
   usage:{apiCalls:number; estimatedYen:number} };
 type Edition = { id:number; created_at:string; rules:Rule[]; automatic?:string[] };
 type AutomaticRun = {
-  id:number; epoch:number; started:string; goal:Rule["goal"]; status:string; reservedYen:number; edition?:number;
-  results:{url?:string; position?:string; reason:string; attempted?:boolean; evidence?:unknown}[];
+  id:number; epoch:number; started:string; goal?:Rule["goal"]; status:string; reservedYen:number; edition?:number;
+  requestKey?:string; reason?:string; adopted?:number;
+  results:{goal?:Rule["goal"]; url?:string; position?:string; reason:string; attempted?:boolean; evidence?:unknown}[];
 };
 export type Master = {
   revision:string; updatedAt:string;
@@ -23,9 +24,9 @@ export type Master = {
   idols:Record<string,{plan:string; trainingMax:number; awakeningMax:number}>;
 };
 export type Records = { sources:Source[]; updates:Draft[]; runs:Run[]; editions:Edition[]; sequence:number;
-  automaticRuns:AutomaticRun[]; automation:{paused:boolean; epoch:number; blocked:string[]} };
+  automaticRuns:AutomaticRun[]; automation:{latestId?:number; epoch:number; blocked:string[]} };
 export const empty = ():Records => ({sources:[],updates:[],runs:[],editions:[],sequence:0,
-  automaticRuns:[],automation:{paused:false,epoch:0,blocked:[]}});
+  automaticRuns:[],automation:{epoch:0,blocked:[]}});
 export interface Repository {
   load(revision:string):Promise<Records>;
   save(revision:string, data:Records):Promise<void>;
@@ -161,7 +162,8 @@ export function publishEdition(data:Records,rules:Rule[],automatic:string[]) {
 export function createApi(masters:Master[], repo:Repository=memory(),
     enqueue:(task:()=>Promise<void>)=>void=task=>queueMicrotask(()=>{
       void task().catch(()=>console.error("試験用ジョブを完了できません。受付IDで状態を確認してください。"));
-    }), extractor:Extractor=fixture, cloud=false, dispatch?:Dispatch) {
+    }), extractor:Extractor=fixture, cloud=false, dispatch?:Dispatch,
+    refresh?:(key?:string)=>Promise<Response>) {
   // Local single-process transaction queue. Always read fresh state before an approval or job.
   let tail = Promise.resolve();
   const scheduledRuns = new Set<string>();
@@ -362,9 +364,13 @@ export function createApi(masters:Master[], repo:Repository=memory(),
     const m=requireItem(masters.find(v=>v.revision===revision));
     if (cloud && (path.endsWith("/migrate") || (!dispatch && path.startsWith("/api/knowledge/runs"))))
       throw new Failure(404);
+    const action=path.slice("/api/knowledge".length);
+    if (action==="/refresh" && refresh && cloud && m.revision!=="hif-test-1") {
+      if (method==="GET") return refresh();
+      if (method==="POST") return refresh(requestKey(b.requestKey));
+    }
     const data=await repo.load(m.revision);
     const active=data.editions[0];
-    const action=path.slice("/api/knowledge".length);
     const jobs:Array<["manual"|"run",number]>=[];
     const activeRun=(r:Run)=>["queued","running"].includes(r.status);
     const stalled=(r:Run)=>activeRun(r) && (cloud ?
@@ -382,8 +388,7 @@ export function createApi(masters:Master[], repo:Repository=memory(),
       const otherMasters=(await Promise.all(masters.filter(v=>v!==m).map(inspect))).filter(v=>v.ruleCount);
       return {master:m.revision,version:data.editions[0]?.id ?? 0,rules:data.editions[0]?.rules ?? [],
         automation:cloud && m.revision!=="hif-test-1" ? {
-          paused:data.automation.paused,epoch:data.automation.epoch,
-          runs:data.automaticRuns.map(({results,...run})=>({...run,results:results.map(({evidence:_,attempted:__,...item})=>item)})),
+          runs:data.automaticRuns.map(({results,requestKey:_,...run})=>({...run,results:results.map(({evidence:_,attempted:__,...item})=>item)})),
         } : undefined,
         publishedAt:data.editions[0]?.created_at ?? null, previous:data.editions.slice(1,4).map(({id,created_at})=>({id,created_at})),
         updates:data.updates.filter(v=>v.status!=="approved").filter((v,i)=>i<50 || visible.some(r=>r.id===v.runId)).map(publicItem),
@@ -418,11 +423,6 @@ export function createApi(masters:Master[], repo:Repository=memory(),
       if (new TextEncoder().encode(JSON.stringify(b.rule)).length>8192) throw new Failure(413);
       body=publicItem(createDraft(requestKey(b.requestKey),b.rule));
       status=202;
-    } else if (action==="/automation" && cloud && m.revision!=="hif-test-1") {
-      if (typeof b.paused!=="boolean") throw new Failure(422);
-      if (b.epoch!==data.automation.epoch) throw new Failure(409);
-      data.automation.paused=b.paused;
-      data.automation.epoch++;
     } else if (action==="/sources") {
       const url=canonical(b.url), goal=b.goal ?? "qualifier_stable";
       if (!url || !goalOK(goal) || !text(b.title,120)) throw new Failure(422);
@@ -533,7 +533,11 @@ export function createApi(masters:Master[], repo:Repository=memory(),
             r.url===v.url && r.position===v.position && r.reason===v.reason)) block(r);
         rules=restored.rules;
         automatic=restored.automatic ?? [];
-        data.automation.paused=true;
+        const running=data.automaticRuns[0];
+        if (running && ["queued","running"].includes(running.status)) {
+          running.status="stopped";
+          running.reason="旧版に戻したため中断";
+        }
         data.automation.epoch++;
       } else if (action==="/remove") {
         const removed=requireItem(rules.find(r=>r.sourceId===b.sourceId));

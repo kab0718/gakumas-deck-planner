@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { idols, cards, cardFor, goals, idolFor, plans, version, type Goal } from "./catalog.ts";
 import { validKnowledge, type Knowledge, type Rule } from "./knowledge.ts";
+import { inProgress, type RefreshRun, type RefreshState } from "./knowledgeRefresh.ts";
 import type { Selection } from "./profile.ts";
 
 type Draft = {
@@ -31,10 +32,10 @@ type ExtractorInfo = {
 type ExampleSource = { url: string; title: string; goal: Goal };
 type OtherMaster = { revision: string; editionVersion: number; ruleCount: number };
 type State = Knowledge & {
-  automation?: { paused:boolean; epoch:number; runs:{
-    id:number; started:string; goal:Goal; status:string; reservedYen:number; edition?:number;
-    results:{url?:string; position?:string; reason:string}[];
-  }[] };
+  automation?: { runs:(RefreshRun & {
+    goal?:Goal; reservedYen:number;
+    results:{goal?:Goal; url?:string; position?:string; reason:string}[];
+  })[] };
   previous: { id: number; created_at: string }[];
   updates: Draft[];
   sources?: SourceItem[];
@@ -44,7 +45,7 @@ type State = Knowledge & {
   otherMasters?: OtherMaster[];
   publishedAt?: string;
 };
-type Props = { current?: Knowledge; selection: Selection; apply: (data: Knowledge) => Promise<void> };
+type Props = { refreshState?:RefreshState; startRefresh:()=>void; checkRefresh:()=>void; current?: Knowledge; selection: Selection; apply: (data: Knowledge) => Promise<void> };
 
 const date = (stamp: string) => new Date(stamp).toLocaleString("ja-JP");
 const stale = (stamp?: string) => !!stamp && Date.now() - Date.parse(stamp) > 30 * 86400000;
@@ -65,8 +66,8 @@ const errorKindLabel: Record<string, string> = {
   configuration_changed:"解析設定変更", url_mismatch:"URL不一致", goal_mismatch:"目標不一致",
 };
 
-async function request(route = "", body?: object, lookup="") {
-  const response = await fetch(path + route + "?master=" + encodeURIComponent(version)+(lookup ? "&run="+encodeURIComponent(lookup):""), {
+async function request(route = "", body?: object) {
+  const response = await fetch(path + route + "?master=" + encodeURIComponent(version), {
     method: body ? "POST" : "GET",
     headers: { ...(cloud ? { "X-Planner": "knowledge" } : { "X-Gakumas": "local" }), "Content-Type": "application/json" },
     body: body ? JSON.stringify(body) : undefined,
@@ -99,8 +100,16 @@ function Citation({ rule }: { rule: Rule }) {
   </div>;
 }
 
-export function KnowledgePanel({ current, selection, apply }: Props) {
-  const [lookup,setLookup]=useState("");
+function refreshLabel(run:RefreshRun) {
+  const labels:Record<string,string>={
+    queued:"受付済み",running:run.progress ?? "更新中",interrupted:"中断",failed:"更新失敗",stopped:"中断",
+    completed:run.edition ? "v"+run.edition+" を配信"+(run.adopted ? " ・ "+run.adopted+"件採用":"") : "確認済み",
+    empty:"変更なし ・ 検索結果0件",skipped:"変更なし ・ 全件見送り",unchanged:"変更なし ・ 採用済み",
+  };
+  return (labels[run.status] ?? run.status)+(run.reason ? " ・ "+(errorKindLabel[run.reason] ?? run.reason) : "");
+}
+
+export function KnowledgePanel({ current, selection, apply, refreshState, startRefresh, checkRefresh }: Props) {
   const [data, setData] = useState<State>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -122,6 +131,8 @@ export function KnowledgePanel({ current, selection, apply }: Props) {
   const activePartner = partnerCandidates.find(c => c.id === partnerId);
 
   const automation = data?.automation;
+  const last=refreshState?.last;
+  const running=inProgress(last);
   const sources = data?.sources ?? [];
   const runs = data?.runs ?? [];
   const extractor = data?.extractor;
@@ -130,11 +141,10 @@ export function KnowledgePanel({ current, selection, apply }: Props) {
   const activeSelected = selectedSources.filter(id => sources.some(s => s.id === id));
   const pendingDrafts = (data?.updates ?? []).filter(item => item.status === "pending");
 
-  async function refresh(runId = "") {
-    const state: State = await request("",undefined,runId);
+  async function refresh() {
+    const state: State = await request();
     if (!validKnowledge(state)) throw Error("マスター版と攻略情報が一致しません。");
     setData(state);
-    if (runId) setMessage(state.runs?.some(r=>String(r.id)===runId) ? "受付 #"+runId+" を更新履歴に表示しました。" : "該当する受付IDがありません。");
   }
 
   async function run(fn: () => Promise<void>) {
@@ -145,6 +155,12 @@ export function KnowledgePanel({ current, selection, apply }: Props) {
   }
 
   useEffect(() => { void run(refresh); }, []);
+  // Refresh detailed history and the manual approval base once a background run finishes.
+  const history=automation?.runs[0];
+  useEffect(()=>{
+    if (last && !running && data && !busy && !error &&
+        (!history || last.id>history.id || (last.id===history.id && inProgress(history)))) void run(refresh);
+  },[last?.id,last?.status,busy,error,history?.id,history?.status]);
   useEffect(() => {
     const polling = data?.updates.some(item => item.status === "queued") ||
       data?.runs?.some(r => (r.status === "queued" || r.status === "running") && !r.stalled);
@@ -158,7 +174,7 @@ export function KnowledgePanel({ current, selection, apply }: Props) {
       const next: State = await request(route, { base: data?.version, ...patch });
       if (!validKnowledge(next)) throw Error("取得したデータを検証できませんでした。");
       setData(next);
-      await apply(next);
+      try { await apply(next); } finally { checkRefresh(); }
       setMessage("承認済みの版を端末に保存しました。");
     });
   }
@@ -173,7 +189,7 @@ export function KnowledgePanel({ current, selection, apply }: Props) {
   }
 
   return <main className="knowledge">
-    <div className="heading"><h1>攻略情報</h1><button disabled={busy} onClick={() => run(() => refresh())}>状態を確認</button></div>
+    <div className="heading"><h1>攻略情報</h1><button disabled={busy} onClick={() => {checkRefresh();void run(refresh);}}>状態を確認</button></div>
     <p>
       端末で適用中　{current ? "v" + current.version + " ・ " + current.rules.length + "件" : "補正なし"}
       　／　{!canRun ? "手入力のみ（外部AI無効）" : extractor?.aiEnabled
@@ -183,26 +199,29 @@ export function KnowledgePanel({ current, selection, apply }: Props) {
     {error && <p role="alert" className="notice">{error}</p>}
     {message && <p role="status">{message}</p>}
 
-    {automation && <details className="sheet">
-      <summary>自動更新の履歴と設定{automation.paused && " ・ 停止中"}</summary>
-      <p>サーバーで設定した定期検索に適用します。手動修正を優先し、旧版に戻すと自動更新を停止します。</p>
-      <button disabled={busy} onClick={()=>run(async ()=>{
-        const next: State=await request("/automation",{paused:!automation.paused,epoch:automation.epoch});
-        if (!validKnowledge(next)) throw Error("攻略情報を確認できません。");
-        setData(next);
-        setMessage(next.automation?.paused ? "定期更新を停止しました。" : "定期更新の停止を解除しました。");
-      })}>{automation.paused ? "定期更新の停止を解除":"定期更新を停止"}</button>
-      {!automation.runs.length && <p>実行履歴はありません。外部サービスは初期設定では無効です。</p>}
-      {automation.runs.map(item=><details key={item.id} className="observation">
-        <summary>{date(item.started)} ・ {goals[item.goal]} ・ {({
-          running:"実行中",interrupted:"中断",failed:"更新失敗",completed:"確認済み",empty:"対象なし",stopped:"停止",
-        } as Record<string,string>)[item.status] ?? item.status}{item.edition ? " ・ v"+item.edition : ""} ・ 予約額 {item.reservedYen}円</summary>
-        {!item.results.length && <p>該当する候補はありません。</p>}
-        {item.results.map((v,i)=><p key={i}>{errorKindLabel[v.reason] ?? v.reason}
-          {v.url && <> ・ <a href={v.url} target="_blank" rel="noreferrer">{v.url}</a></>}
-          {v.position && " ・ "+v.position}</p>)}
-      </details>)}
-    </details>}
+    {refreshState && <section className="sheet">
+      <div className="heading">
+        <h2>H.I.F 選抜・本戦</h2>
+        <button className="primary" disabled={!refreshState.master || !!refreshState.disabled || running ||
+          refreshState.checking || refreshState.sending || refreshState.saving || !!refreshState.warning} onClick={startRefresh}>攻略情報を更新</button>
+      </div>
+      <p>公開記事と動画を検索し、複数の出典で確認できた情報を次の編成に反映します。</p>
+      <p role="status">{refreshState.sending ? "受付中…" : refreshState.warning ? refreshState.warning :
+        refreshState.saving ? "配信版を端末で確認中…" :
+        !refreshState.master ? "更新状況を確認中…" : !last ? "まだ更新していません。" :
+        last.edition && current?.version===last.edition ? "反映完了 ・ v"+last.edition+(last.adopted ? " ・ "+last.adopted+"件採用":"") :
+        refreshLabel(last)}</p>
+      {refreshState.disabled && !running && <p>更新できません。{refreshState.disabled}</p>}
+      {!!automation?.runs.length && <details>
+        <summary>更新履歴・出典と判定理由</summary>
+        {automation.runs.map(item=><details key={item.id} className="observation">
+          <summary>{date(item.started)} ・ {item.goal && goals[item.goal]+" ・ "}{refreshLabel(item)} ・ 予約額 {item.reservedYen}円</summary>
+          {item.results.map((v,i)=><p key={i}>{v.goal && goals[v.goal]+" ・ "}{errorKindLabel[v.reason] ?? v.reason}
+            {v.url && <> ・ <a href={v.url} target="_blank" rel="noreferrer">{v.url}</a></>}
+            {v.position && " ・ "+v.position}</p>)}
+        </details>)}
+      </details>}
+    </section>}
 
     <section className="sheet sources-sheet">
       <div className="heading">
@@ -359,12 +378,8 @@ export function KnowledgePanel({ current, selection, apply }: Props) {
           <button className="primary" disabled={busy || !data}>下書きを検査</button>
         </form>
 
-        {cloud && canRun && <form className="sheet" onSubmit={e=>{e.preventDefault();void run(()=>refresh(lookup));}}>
-          <label>受付ID（バッチ番号）<input type="number" min="1" required value={lookup} onChange={e=>setLookup(e.target.value)}/></label>
-          <button disabled={busy}>進捗を照会</button>
-        </form>}
-        {!!runs.length && <section className="sheet">
-          <h2>更新履歴</h2>
+        {!!runs.length && <details className="sheet">
+          <summary>登録URLの更新履歴・再試行</summary>
           {runs.map(item => {
             const eligible=item.retryable ?? item.results.filter(r=>r.status==="failed" && r.errorKind!=="billing_unknown" && sources.some(s=>s.id===r.sourceId)).map(r=>r.sourceId);
             const failedCount=eligible.length;
@@ -398,7 +413,7 @@ export function KnowledgePanel({ current, selection, apply }: Props) {
                 <button disabled={busy} onClick={()=>run(()=>retrySources(eligible))}>失敗分のみ再試行（{failedCount}件）</button>}
             </div>;
           })}
-        </section>}
+        </details>}
       </div>
 
       <div>

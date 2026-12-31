@@ -1,10 +1,9 @@
-// Cloud Run must require IAM invocation by the queue and scheduler service accounts only.
+// Cloud Run must require IAM invocation by the queue service account only.
 // Queue headers are routing checks, never a substitute for Cloud Run authentication.
 import {createServer} from "node:http";
 import {pathToFileURL} from "node:url";
 import {createApi,createDatabase} from "./data.mjs";
 import {OAuth2Client} from "google-auth-library";
-import {scheduledUpdate} from "./automatic.mjs";
 import {gemini,ledger} from "./gemini.mjs";
 
 export function verifyCaller(env,client=new OAuth2Client()) {
@@ -19,18 +18,8 @@ export function verifyCaller(env,client=new OAuth2Client()) {
   };
 }
 
-export function worker(api,queue,authorize=verifyCaller(process.env),schedule) {
+export function worker(api,queue,authorize=verifyCaller(process.env)) {
   return createServer(async(req,res)=>{
-    if (req.url==="/scheduled") {
-      if (!schedule || req.method!=="POST" || req.headers["x-cloudscheduler-jobname"]!==schedule.job ||
-          !schedule.job || !await schedule.authorize(req.headers.authorization)) return res.writeHead(403).end();
-      const time=Date.parse(req.headers["x-cloudscheduler-scheduletime"]);
-      if (!Number.isFinite(time) || time>Date.now()+60000 || Date.now()-time>3600000)
-        return res.writeHead(400).end();
-      try { await api.scheduled(schedule.update,time); res.writeHead(204).end(); }
-      catch { res.writeHead(503).end(); }
-      return;
-    }
     if (!queue || req.method!=="POST" || req.headers["x-cloudtasks-queuename"]!==queue || !await authorize(req.headers.authorization))
       return res.writeHead(403).end();
     const chunks=[];
@@ -59,9 +48,5 @@ if (process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
   const db=createDatabase();
   const account=ledger(db);
   const extractor=gemini(process.env,account);
-  const update=scheduledUpdate(process.env,account,extractor);
-  const schedule=update && process.env.AUTO_JOB && process.env.AUTO_INVOKER &&
-    process.env.AUTO_INVOKER!==process.env.ANALYSIS_INVOKER ? {job:process.env.AUTO_JOB,update,
-    authorize:verifyCaller({...process.env,ANALYSIS_INVOKER:process.env.AUTO_INVOKER})} : null;
-  worker(createApi(db,undefined,undefined,undefined,null,extractor),queue,undefined,schedule).listen(Number(process.env.PORT || 8080),"0.0.0.0");
+  worker(createApi(db,undefined,undefined,undefined,null,extractor),queue).listen(Number(process.env.PORT || 8080),"0.0.0.0");
 }
