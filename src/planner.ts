@@ -246,7 +246,7 @@ export function search(input: Input): Result {
     const pairIds = new Set(input.legacy || input.knowledge?.master !== version ? [] :
       input.knowledge?.rules.flatMap(r =>
         r.partner && r.status === "approved" && r.modeId === "hif" && r.goal === input.goal &&
-        r.planId === idol.plan && (r.idolId === undefined || r.idolId === idolId) &&
+        (r.planId === "any" || r.planId === idol.plan) && (r.idolId === undefined || r.idolId === idolId) &&
         (r.minTraining === undefined || training >= r.minTraining) &&
         (r.minAwakening === undefined || awakening >= r.minAwakening)
           ? [r.cardId,r.partner.cardId] : []));
