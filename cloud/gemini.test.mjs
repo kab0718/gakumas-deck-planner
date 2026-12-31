@@ -314,3 +314,99 @@ test("disabling AI after acceptance ends the batch without sending requests",asy
   assert.equal((await repo.load(master.revision)).runs[0].results[0].errorKind,"configuration_changed");
   assert.equal(olderPrompt.calls.length,0);
 });
+
+test("google_search grounding uses realistic token cap, validates groundingSupports with UTF-8 offsets, and enforces search suggestions",async()=>{
+  const groundingEnv={
+    AI_MODEL:"gemini-test",GEMINI_API_KEY:"fake",AI_ENABLED:"1",AI_BUDGET_YEN:"20",
+    AI_INPUT_YEN_PER_MILLION:"100",AI_OUTPUT_YEN_PER_MILLION:"400",
+    AI_MAX_OUTPUT_TOKENS:"1000",AI_MAX_INPUT_TOKENS:"1048576",AI_TOOL_YEN:"0",
+    AUTO_MAX_INPUT_TOKENS:"20000",AUTO_GROUNDING_YEN:"3",
+  };
+  const calls=[],reserved=new Map();
+  const db={collection:()=>({doc:path=>({path,collection:()=>({doc:path=>({path})})})}),
+    runTransaction:fn=>fn({get:async ref=>({exists:reserved.has(ref.path),get:k=>reserved.get(ref.path)?.[k]}),
+      set:(ref,v)=>reserved.set(ref.path,v)})};
+  const item={modeId:"hif",goal:"qualifier_stable",planId:"sense",cardId:"A",cardName:"確認A",
+    slot:"helper",minLevel:40,direction:"recommend",position:"確認Aの推奨",reason:"SP発生率が高い"};
+  const itemJson=JSON.stringify(item);
+  const text='{"items":['+itemJson+']}';
+  const start=Buffer.byteLength('{"items":[',"utf8");
+  const end=start+Buffer.byteLength(itemJson,"utf8");
+  const suggestion='<style>.chip{display:inline-block}</style><a class="chip" href="https://www.google.com/search?q=hif&option=1" target="_blank">H.I.F</a>';
+  const engine=gemini(groundingEnv,ledger(db),async(url,options)=>{
+    if (options.method==="GET") return Response.json({name:"models/gemini-test",inputTokenLimit:1048576,outputTokenLimit:8192});
+    if (url.endsWith(":countTokens")) return Response.json({totalTokens:400});
+    calls.push(JSON.parse(options.body));
+    return Response.json({candidates:[{
+      finishReason:"STOP",
+      content:{parts:[{text}]},
+      groundingMetadata:{
+        searchEntryPoint:{renderedContent:suggestion},
+        groundingChunks:[
+          {web:{uri:"https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQ0000000001",title:"seesaawiki.jp"}},
+          {web:{uri:"https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQ0000000002",title:"game8.jp"}},
+        ],
+        groundingSupports:[{segment:{startIndex:start,endIndex:end,text:itemJson},groundingChunkIndices:[0,1]}],
+      },
+    }]});
+  });
+  assert.equal(engine.groundingConfigured,true);
+  // 20000*100 + 1000*400 = 2,400,000 -> ceil(2.4) = 3 + 3 grounding tool = 6 yen
+  assert.equal(engine.groundingCost,6);
+  const result=await engine.ground("qualifier_stable",master,"ground-1");
+  assert.equal(result.reservedYen,6);
+  assert.equal(result.searchSuggestion,suggestion);
+  assert.equal(result.items.length,1);
+  assert.equal(result.items[0].rule.cardId,"A");
+  assert.deepEqual(result.items[0].sources.map(s=>s.site),["seesaawiki.jp","game8.jp"]);
+  assert.deepEqual(calls[0].tools,[{google_search:{}}]);
+  assert.equal(calls[0].generationConfig.responseMimeType,undefined);
+  // Replaying same reservation key returns billing_unknown without calling Gemini again.
+  assert.equal((await engine.ground("qualifier_stable",master,"ground-1")).errorKind,"billing_unknown");
+  assert.equal(calls.length,1);
+
+  // Prompt exceeding AUTO_MAX_INPUT_TOKENS returns estimate_unknown before reservation.
+  const tight=gemini({...groundingEnv,AUTO_MAX_INPUT_TOKENS:"300"},ledger(db),async(url,options)=>{
+    if (options.method==="GET") return Response.json({name:"models/gemini-test",inputTokenLimit:1048576,outputTokenLimit:8192});
+    if (url.endsWith(":countTokens")) return Response.json({totalTokens:400});
+    assert.fail("should not call generateContent");
+  });
+  assert.equal((await tight.ground("qualifier_stable",master,"ground-tight")).errorKind,"estimate_unknown");
+
+  // Non-domain dotted strings in redirect titles and repeated/short seg.text without endIndex are rejected.
+  const itemA={modeId:"hif",goal:"qualifier_stable",planId:"sense",cardId:"A",cardName:"確認A",
+    slot:"helper",minLevel:40,direction:"recommend",position:"確認Aの推奨",reason:"SP発生率が高い"};
+  const itemB={modeId:"hif",goal:"qualifier_stable",planId:"sense",cardId:"B",cardName:"確認B",
+    slot:"helper",minLevel:40,direction:"recommend",position:"確認Bの推奨",reason:"体力回復が高い"};
+  const multiText=JSON.stringify({items:[itemA,itemB]});
+  const aStart=Buffer.byteLength('{"items":[',"utf8");
+  const aEnd=aStart+Buffer.byteLength(JSON.stringify(itemA),"utf8");
+  const strict=gemini(groundingEnv,ledger(db),async(url,options)=>{
+    if (options.method==="GET") return Response.json({name:"models/gemini-test",inputTokenLimit:1048576,outputTokenLimit:8192});
+    if (url.endsWith(":countTokens")) return Response.json({totalTokens:400});
+    return Response.json({candidates:[{
+      finishReason:"STOP",
+      content:{parts:[{text:multiText}]},
+      groundingMetadata:{
+        searchEntryPoint:{renderedContent:suggestion},
+        groundingChunks:[
+          {web:{uri:"https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQ1000000001",title:"index.html"}},
+          {web:{uri:"https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQ1000000002",title:"guide.pdf"}},
+          {web:{uri:"https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQ1000000003",title:"ver.beta"}},
+          {web:{uri:"https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQ1000000004",title:"Dr.Mario"}},
+          {web:{uri:"https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQ1000000005",title:"seesaawiki.jp"}},
+        ],
+        groundingSupports:[
+          // itemA only cites non-domain titles -> rejected as unverified_source
+          {segment:{startIndex:aStart,endIndex:aEnd},groundingChunkIndices:[0,1,2,3]},
+          // repeated field text without endIndex ("recommend") must NOT credit itemA or itemB
+          {segment:{text:"recommend"},groundingChunkIndices:[4]},
+        ],
+      },
+    }]});
+  });
+  const strictRes=await strict.ground("qualifier_stable",master,"ground-strict");
+  assert.equal(strictRes.items.length,2);
+  assert.equal(strictRes.items[0].reason,"unverified_source");
+  assert.equal(strictRes.items[1].reason,"unverified_source");
+});

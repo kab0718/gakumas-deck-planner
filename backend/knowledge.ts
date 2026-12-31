@@ -13,10 +13,12 @@ type Run = { budgetYen?:number; claim?:{sourceId:number;started:string}; attempt
   createdAt:string; finishedAt?:string; extractor:string; modelVersion:string; promptVersion:string;
   usage:{apiCalls:number; estimatedYen:number} };
 type Edition = { id:number; created_at:string; rules:Rule[]; automatic?:string[] };
+type SearchSuggestion = { goal:Rule["goal"]; renderedContent:string };
 type AutomaticRun = {
   id:number; epoch:number; started:string; goal?:Rule["goal"]; status:string; reservedYen:number; edition?:number;
-  requestKey?:string; reason?:string; adopted?:number;
-  results:{goal?:Rule["goal"]; url?:string; position?:string; reason:string; attempted?:boolean; evidence?:unknown}[];
+  requestKey?:string; reason?:string; adopted?:number; progress?:string;
+  searchSuggestions?:SearchSuggestion[];
+  results:{goal?:Rule["goal"]; url?:string; domain?:string; domains?:string[]; title?:string; position?:string; reason:string; attempted?:boolean; evidence?:unknown}[];
 };
 export type Master = {
   revision:string; updatedAt:string;
@@ -388,7 +390,7 @@ export function createApi(masters:Master[], repo:Repository=memory(),
       const otherMasters=(await Promise.all(masters.filter(v=>v!==m).map(inspect))).filter(v=>v.ruleCount);
       return {master:m.revision,version:data.editions[0]?.id ?? 0,rules:data.editions[0]?.rules ?? [],
         automation:cloud && m.revision!=="hif-test-1" ? {
-          runs:data.automaticRuns.map(({results,requestKey:_,...run})=>({...run,results:results.map(({evidence:_,attempted:__,...item})=>item)})),
+          runs:data.automaticRuns.slice(0,1).map(({results,requestKey:_,...run})=>({...run,results:results.map(({evidence:_,attempted:__,...item})=>item)})),
         } : undefined,
         publishedAt:data.editions[0]?.created_at ?? null, previous:data.editions.slice(1,4).map(({id,created_at})=>({id,created_at})),
         updates:data.updates.filter(v=>v.status!=="approved").filter((v,i)=>i<50 || visible.some(r=>r.id===v.runId)).map(publicItem),

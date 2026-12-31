@@ -20,7 +20,7 @@ shared/src/*
 !shared/backend/knowledge.ts
 !shared/backend/repository.ts
 !shared/src/conditions.ts
+!shared/src/groundingSuggestion.ts
 !tasks.mjs
 !gemini.mjs
 !automatic.mjs
-!discovery.mjs

@@ -11,7 +11,7 @@ for (const name of await readdir(root,{recursive:true})) {
 
 // Copy only shared synchronization and validation modules, outside the static root.
 const {mkdir,copyFile}=await import("node:fs/promises");
-for (const path of ["backend/syncCore.ts","backend/knowledge.ts","backend/repository.ts","src/conditions.ts","src/sync.ts","src/master.ts"]) {
+for (const path of ["backend/syncCore.ts","backend/knowledge.ts","backend/repository.ts","src/conditions.ts","src/groundingSuggestion.ts","src/sync.ts","src/master.ts"]) {
   const target=new URL("../shared/"+path,root);
   await mkdir(new URL(".",target),{recursive:true});
   await copyFile(new URL("../../"+path,root),target);
