@@ -10,7 +10,8 @@ const env={AI_MODEL:"gemini-test",GEMINI_API_KEY:"fake",AI_ENABLED:"1",AI_BUDGET
   AI_MAX_INPUT_TOKENS:"2000",AI_TOOL_YEN:"0",AI_ALLOWED_HOSTS:"example.com,www.youtube.com"};
 const article={url:"https://example.com/test",kind:"article",title:"記事",goal:"qualifier_stable"};
 const video={...article,url:"https://www.youtube.com/watch?v=abcdefghijk",kind:"youtube"};
-const master={revision:"a".repeat(40),cards:{A:{name:"確認A",max:50,plan:"sense"},B:{name:"確認B",max:60,plan:"sense"}},idols:{}};
+const master={revision:"a".repeat(40),cards:{A:{name:"確認A",max:50,plan:"sense"},B:{name:"確認B",max:60,plan:"sense"},
+  C:{name:"確認C",max:60,plan:"any"}},idols:{}};
 const details=[{modality:"VIDEO",tokenCount:400}];
 function response(source,patch={},fetched=true) {
   const rule={url:source.url,goal:source.goal,cardId:"A",cardName:"確認A",modeId:"hif",slot:"helper",planId:"sense",
@@ -97,6 +98,81 @@ test("video and article require fetch evidence, matching citation and validated 
     [{partner:"bad"},"invalid_input"]])
     assert.equal((await setup(article,()=>response(article,patch)).run()).errorKind,kind);
 });
+test("article prompts require retrieval and explicit recommendations, with plan and limit break preserved",async()=>{
+  const source={...article,goal:"final_high"};
+  const rule={cardId:"C",cardName:"確認C",position:"確認Cを借りる理由",planId:"any",partner:null,
+    minLevel:1,minLimitBreak:4,reason:"完凸の助っ人を推奨"};
+  const t=setup(source,()=>response(source,rule));
+  const result=await t.run();
+  const prompt=t.calls[0].contents[0].parts[0].text;
+  assert.match(prompt,/^最初に必ず URL Context/);
+  assert.equal(prompt.split("\n")[1],source.url);
+  assert.match(prompt,/本戦高評価/);
+  assert.match(prompt,/効果の見本.*除外/);
+  assert.match(prompt,/完凸だけならminLevel=1、minLimitBreak=4/);
+  assert.equal(result.rule.planId,"any");
+  assert.equal(result.rule.minLevel,1);
+  assert.equal(result.rule.minLimitBreak,4);
+  assert.equal(result.rule.slot,"helper");
+  assert.equal((await setup(source,()=>response(source,rule,false)).run()).errorKind,"fetch_error");
+  const missing=setup(source,()=>Response.json({candidates:[{finishReason:"STOP",content:{parts:[{text:"{}"}]}}]}));
+  assert.equal((await missing.run()).errorKind,"fetch_error");
+  for (const patch of [{planId:"any"},{...rule,partner:{cardId:"A",cardName:"確認A",slot:"owned",minLevel:1}}])
+    assert.equal((await setup(source,()=>response(source,patch)).run()).errorKind,"invalid_input");
+  const videoRun=setup(video,()=>response(video,rule));
+  assert.equal((await videoRun.run()).errorKind,"invalid_input");
+  assert.ok(!JSON.stringify(videoRun.calls[0]).includes("URL Context"));
+});
+
+test("HTTP 402 is distinct from retrieval failure and only releases the rejected generation",async()=>{
+  const rejected=()=>Response.json({error:{status:"RESOURCE_EXHAUSTED",message:"private"}},{status:402});
+  const preflight=setup(article,undefined,env,rejected);
+  assert.deepEqual(await preflight.run(),{errorKind:"payment_required"});
+  assert.equal(preflight.reserved.size,0);
+  assert.equal(preflight.calls.length,0);
+
+  let paid=false;
+  const t=setup(article,()=>paid ? response(article) : rejected());
+  assert.deepEqual(await t.run(),{errorKind:"payment_required",called:true,reservedYen:0});
+  assert.equal(t.reserved.get("gemini").reservedYen,0);
+  paid=true;
+  assert.equal((await t.run()).errorKind,"billing_unknown");
+  assert.equal((await t.run("new-request")).rule.cardId,"A");
+  assert.equal(t.calls.length,2);
+  assert.equal(t.reserved.get("gemini").reservedYen,3);
+  const misleading=setup(article,()=>Response.json({errorKind:"payment_required"}));
+  assert.equal((await misleading.run()).reservedYen,3);
+  assert.equal(misleading.reserved.get("gemini").reservedYen,3);
+});
+
+test("one payment rejection stops the batch and leaves no retry button or drafts",async()=>{
+  const repo=memory(),tasks=[],t=setup(article,()=>new Response(null,{status:402}));
+  const api=createApi([master],repo,undefined,t.engine,true,async task=>tasks.push(task));
+  const call=async (path="",body)=>{
+    const res=await api(new Request("https://example.org/api/knowledge"+path+"?master="+master.revision,{
+      method:body?"POST":"GET",headers:{"X-Planner":"knowledge","Content-Type":"application/json"},
+      body:body && JSON.stringify(body)}));
+    assert.ok(res.ok);
+    return res.json();
+  };
+  await call("/sources",article);
+  const {sources}=await call("/sources",{...article,url:"https://example.com/second"});
+  await call("/runs",{sourceIds:sources.map(s=>s.id),requestKey:"payment-test"});
+  await api.processTask(tasks[0]);
+  await api.processTask(tasks[0]);
+  const {runs:[run],updates}=await call();
+  assert.equal(run.status,"failed");
+  assert.deepEqual(run.usage,{apiCalls:1,estimatedYen:0});
+  assert.deepEqual(run.retryable,[]);
+  assert.equal(run.results.length,2);
+  for (const result of run.results) {
+    assert.equal(result.errorKind,"payment_required");
+    assert.match(result.problem,/Google AI Studio/);
+  }
+  assert.equal(updates.length,0);
+  assert.equal(t.calls.length,1);
+});
+
 test("preflight timeout, rate limit, generation interrupted after reservation",async()=>{
   const timeout=()=>{throw new DOMException("timeout","TimeoutError");};
   assert.equal((await setup(article,undefined,env,timeout).run()).errorKind,"timeout");

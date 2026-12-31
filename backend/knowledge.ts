@@ -32,7 +32,7 @@ export function memory():Repository {
   };
 }
 export type Extractor = {
-  name?:string; modelVersion?:string;
+  name?:string; modelVersion?:string; promptVersion?:string;
   cost:number; budget:number;
   extract:(source:Readonly<Source>,master:Master,key?:string)=>Promise<{called?:boolean;reservedYen?:number;rule?:Memo; errorKind?:string; fingerprint?:string}>;
 };
@@ -74,12 +74,13 @@ function canonical(raw:unknown) {
   } catch { return ""; }
 }
 const now = () => new Date().toISOString();
+const paymentProblem="Google AI Studio で Gemini API の前払い残高を確認し、残高の回復後に情報源を選んで更新してください。";
 const goalOK = (g:unknown) => g==="qualifier_stable" || g==="final_high";
 const text = (v:unknown,max=500) => typeof v==="string" && v.trim().length>0 && v.length<=max;
 function problem(rule:Memo,m:Master) {
   if (!Object.hasOwn(m.cards,rule.cardId) || (rule.partner && !Object.hasOwn(m.cards,rule.partner.cardId)))
     return ["unknown_card","未登録のカードです"];
-  if (rule.modeId!=="hif" || !goalOK(rule.goal) || !["sense","logic","anomaly"].includes(rule.planId) ||
+  if (rule.modeId!=="hif" || !goalOK(rule.goal) ||
       !["recommend","caution"].includes(rule.direction) ||
       !validConditions(rule,{card:id=>m.cards[id],idol:id=>m.idols[id]}))
     return ["invalid_input","対象または必要Lv・育成条件が不正です"];
@@ -139,6 +140,7 @@ export function createApi(masters:Master[], repo:Repository=memory(),
   // Local single-process transaction queue. Always read fresh state before an approval or job.
   let tail = Promise.resolve();
   const scheduledRuns = new Set<string>();
+  const promptVersion=extractor.promptVersion ?? "extract-v1";
   function serial<T>(task:()=>Promise<T>) {
     const pending=tail.then(task);
     tail=pending.then(()=>{},()=>{});
@@ -217,10 +219,19 @@ export function createApi(masters:Master[], repo:Repository=memory(),
               }
               if (run.modelVersion!==(extractor.modelVersion ?? "offline-fixture-v1") ||
                   run.extractor!==(extractor.name ?? "fixture") ||
-                  (run.extractor==="gemini" && run.budgetYen!==extractor.budget)) {
+                  (run.extractor==="gemini" && (run.budgetYen!==extractor.budget || run.promptVersion!==promptVersion))) {
                 source.status="failed";
                 source.errorKind="configuration_changed";
                 source.error="解析設定が変更されました。設定を確認し、新しく更新を開始してください。";
+                run.results.push({sourceId:sid,url:source.url,goal:source.goal,title:source.title,status:"failed",
+                  errorKind:source.errorKind,problem:source.error,updateIds:[]});
+                await repo.save(m.revision,data);
+                return "skip" as const;
+              }
+              if (run.results.some(r=>r.errorKind==="payment_required")) {
+                source.status="failed";
+                source.errorKind="payment_required";
+                source.error="同じ更新で残高不足が発生したため未送信です。"+paymentProblem;
                 run.results.push({sourceId:sid,url:source.url,goal:source.goal,title:source.title,status:"failed",
                   errorKind:source.errorKind,problem:source.error,updateIds:[]});
                 await repo.save(m.revision,data);
@@ -253,7 +264,8 @@ export function createApi(masters:Master[], repo:Repository=memory(),
             if (source) source.lastCheckedAt=now();
             if (outcome.errorKind || !outcome.rule) {
               item.errorKind=outcome.errorKind ?? "fetch_error";
-              item.problem="解析を完了できませんでした。";
+              item.problem=item.errorKind==="payment_required" ? paymentProblem+
+                (outcome.reservedYen ? "予算予約の解除を確認できませんでした。" : "") : "解析を完了できませんでした。";
             } else if (cloud && outcome.rule.url!==targetSource.url) {
               item.errorKind="url_mismatch";
               item.problem="対象URLが一致しません。";
@@ -351,7 +363,7 @@ export function createApi(masters:Master[], repo:Repository=memory(),
           stalled:stalled(r),retryable:activeRun(r) ? [] : retryable(r),
         })),otherMasters,examples:cloud ? [] : examples,
         extractor:{mode:dispatch ? "tasks" : cloud ? "manual":"fixture",aiEnabled:extractor.name==="gemini",maxSourcesPerRun:5,maxCostYen:extractor.budget,
-          estimatedYenPerSource:extractor.cost,modelVersion:extractor.modelVersion ?? "offline-fixture-v1",promptVersion:"extract-v1"}};
+          estimatedYenPerSource:extractor.cost,modelVersion:extractor.modelVersion ?? "offline-fixture-v1",promptVersion}};
     }
     if (method==="GET" && !action) return Response.json(await state());
     if (method!=="POST") throw new Failure(404);
@@ -444,7 +456,7 @@ export function createApi(masters:Master[], repo:Repository=memory(),
         for (const id of selected) requireItem(data.sources.find(s=>s.id===id)).status="queued";
         run={id:++data.sequence,requestKey:key,...(retry ? {retryOf:Number(retry[1])}:{}),status:"queued",sourceIds:selected,force:!!retry || b.force===true,
           results:[],createdAt:now(),budgetYen:extractor.budget,extractor:extractor.name ?? "fixture",modelVersion:extractor.modelVersion ?? "offline-fixture-v1",
-          promptVersion:"extract-v1",usage:{apiCalls:0,estimatedYen}};
+          promptVersion,usage:{apiCalls:0,estimatedYen}};
         data.runs.unshift(run);
         jobs.push(["run",run.id]);
       }

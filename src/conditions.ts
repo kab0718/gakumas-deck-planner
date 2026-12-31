@@ -10,6 +10,8 @@ type Lookup = {
   idol: (id: string) => { plan: string; trainingMax: number; awakeningMax: number } | undefined;
 };
 export function validConditions(r: Conditions & {planId: string}, lookup: Lookup) {
+  if (!["sense","logic","anomaly","any"].includes(r.planId) ||
+      (r.planId==="any" && r.idolId!==undefined)) return false;
   const within = (n: number | undefined, max: number) =>
     n === undefined || (Number.isInteger(n) && n >= 0 && n <= max);
   const valid = (item: Requirement) => {

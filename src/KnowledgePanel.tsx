@@ -55,6 +55,7 @@ const runStatusLabel: Record<RunItem["status"], string> = {
 };
 const errorKindLabel: Record<string, string> = {
   timeout: "タイムアウト", rate_limit: "利用上限", fetch_error: "取得失敗",
+  payment_required: "Gemini API 前払い残高不足（HTTP 402）",
   invalid_input: "形式不備", unknown_card: "不明カード", ai_disabled: "AI無効",
   billing_unknown: "課金結果不明", budget_exceeded:"予算超過", estimate_unknown:"費用見積不能",
   configuration_changed:"解析設定変更", url_mismatch:"URL不一致", goal_mismatch:"目標不一致",

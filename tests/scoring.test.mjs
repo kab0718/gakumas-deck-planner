@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { sample, toInput, decode } from "../src/profile.ts";
-import { validKnowledge } from "../src/knowledge.ts";
+import { deckClaims, validKnowledge } from "../src/knowledge.ts";
 import { search } from "../src/planner.ts";
 
 const base = {
@@ -48,6 +48,23 @@ test("v0.6 条件・順番・未入力を照合し、加点と根拠を同時に
   for (const bad of [{partner:null},{partner:{...base.partner,cardId:"H1"}},{partner:{...base.partner,extra:1}},
     {unsupportedCond:true},{minLimitBreak:5},{idolId:"?"}])
     assert.ok(!validKnowledge(edition(bad)));
+});
+test("全プラン共通の助っ人推奨でも、承認・目標・完凸・相方の制約を守る", () => {
+  const shared={planId:"any",idolId:undefined,minAwakening:undefined,partner:undefined,minLevel:1,minLimitBreak:4};
+  const knowledge=edition(shared);
+  assert.ok(validKnowledge(knowledge));
+  for (const patch of [{cardId:"H2"},{partner:base.partner},{idolId:"demo-sense"},{planId:"unknown"}])
+    assert.ok(!validKnowledge(edition({...shared,...patch})));
+  const input={...toInput(setup(),knowledge),helperBreaks:{H1:4}};
+  for (const idolId of ["demo-sense","demo-logic","demo-anomaly"])
+    assert.equal(deckClaims({...input,idolId},[],"H1").length,1);
+  for (const patch of [{helperBreaks:{H1:3}},{helperBreaks:{}},{goal:"final_high"},
+    {knowledge:edition({...shared,status:"pending"})}])
+    assert.deepEqual(deckClaims({...input,...patch},[],"H1"),[]);
+  const pair=edition({...shared,partner:{cardId:"B",slot:"owned",minLevel:1}});
+  assert.ok(validKnowledge(pair));
+  assert.deepEqual(deckClaims({...input,knowledge:pair},[],"H1"),[]);
+  assert.equal(deckClaims({...input,knowledge:pair,owned:{B:1}},["B"],"H1").length,1);
 });
 test("v0.6 相方の左右を入れ替えても重複は1回、矛盾は保留、異なる条件は独立", () => {
   const p = setup();

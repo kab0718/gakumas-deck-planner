@@ -34,7 +34,7 @@ export function validKnowledge(data: Knowledge) {
       const partnerOk = r.partner === undefined || (!!r.partner && typeof r.partner === "object" &&
         !Array.isArray(r.partner) && Object.entries(r.partner).every(([k,v]) => v === undefined || allowedPartnerKeys.has(k)));
       return card && keysOk && partnerOk && validConditions(r,{card: id => catalog.get(id), idol: idolFor}) &&
-        r.status === "approved" && r.modeId === "hif" && ["sense","logic","anomaly"].includes(r.planId)
+        r.status === "approved" && r.modeId === "hif"
         && ["qualifier_stable","final_high"].includes(r.goal)
         && ["recommend","caution"].includes(r.direction) && safeSource(r.sourceId) && r.url === r.sourceId
         && [r.title,r.reason,r.position,r.checkedAt,r.url].every(v => typeof v === "string" && v.trim());
@@ -82,7 +82,7 @@ export function deckClaims(input: Input, ids: string[], helper?: string): Claim[
   const groups = new Map<string, Rule[]>();
   for (const rule of input.knowledge.rules) {
     if (rule.status !== "approved" || rule.modeId !== "hif" || rule.goal !== input.goal ||
-        rule.planId !== idolFor(input.idolId).plan ||
+        (rule.planId !== "any" && rule.planId !== idolFor(input.idolId).plan) ||
         (rule.idolId !== undefined && rule.idolId !== input.idolId) ||
         (rule.minTraining !== undefined && (input.training ?? -1) < rule.minTraining) ||
         (rule.minAwakening !== undefined && (input.awakening ?? -1) < rule.minAwakening) ||
