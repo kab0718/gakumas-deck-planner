@@ -15,8 +15,9 @@ import {
   summarizeCardTraits,
   tokenizeQuery,
   typeTone,
+  updateExpandedCards,
 } from "../src/inventory-helpers.ts";
-import { load, sample, save } from "../src/profile.ts";
+import { decode, helperBreakChange, load, sample, save, toInput } from "../src/profile.ts";
 
 const card = (overrides) => ({
   id: "demo-1",
@@ -181,4 +182,40 @@ test("Lv入力の全角正規化・範囲検査・クイックプリセット・
   p.owned.H1 = clamped.next;
   save(store, p);
   assert.deepEqual(load(store).owned.H1, { level: 35, limitBreak: 1 });
+});
+
+test("所持カードを個別・一括で開閉しても絞り込み対象外の開閉状態は変わらない", () => {
+  const initial = new Set(["A"]);
+  const opened = updateExpandedCards(initial, ["B", "C"], true);
+  assert.deepEqual(opened, new Set(["A", "B", "C"]));
+  const closed = updateExpandedCards(opened, ["B"], false);
+  assert.deepEqual(closed, new Set(["A", "C"]));
+  assert.deepEqual(updateExpandedCards(closed, ["B", "C"], false), initial);
+  assert.deepEqual(initial, new Set(["A"]));
+  assert.equal(opened.size, 3);
+});
+
+test("助っ人の上限解放を変更・解除しても表示Lvと他のカードの設定を保持する", () => {
+  const profile = sample();
+  const s = profile.lastSelection;
+  profile.owned.H1 = { level: 35, limitBreak: 1 };
+  delete s.helperLevels.H1;
+  s.helperBreaks = { H1: 0, H2: 4 };
+  const level = toInput(profile).helperPool.H1;
+  assert.equal(level, 30);
+
+  const cleared = helperBreakChange(s, "H1", level, undefined);
+  assert.deepEqual(cleared.helperBreaks, { H2: 4 });
+  assert.deepEqual(s.helperBreaks, { H1: 0, H2: 4 });
+  assert.equal(s.helperLevels.H1, undefined);
+  Object.assign(s, cleared);
+  const input = toInput(decode(JSON.stringify(profile)));
+  assert.equal(input.helperPool.H1, 30);
+  assert.equal(input.helperPool.H2, 60);
+  assert.equal(input.helperBreaks.H1, undefined);
+  assert.equal(input.owned.H1, 35);
+  assert.equal(input.ownedBreaks.H1, 1);
+
+  Object.assign(s, helperBreakChange(s, "H1", level, 0));
+  assert.deepEqual(toInput(decode(JSON.stringify(profile))).helperBreaks, { H1: 0, H2: 4 });
 });

@@ -311,6 +311,15 @@ export function parseLevelInput(raw: string, max: number): number | null {
   return value;
 }
 
+export function updateExpandedCards(previous: ReadonlySet<string>, ids: string[], open: boolean) {
+  const next = new Set(previous);
+  for (const id of ids) {
+    if (open) next.add(id);
+    else next.delete(id);
+  }
+  return next;
+}
+
 export function maxLevelFor(card: Pick<InventoryCard, "caps" | "max">, limitBreak?: number): number {
   return limitBreak == null ? card.max : card.caps[limitBreak];
 }

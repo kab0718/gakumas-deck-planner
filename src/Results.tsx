@@ -4,7 +4,7 @@ import type { Requirement } from "./conditions.ts";
 import type { Knowledge } from "./knowledge.ts";
 import { errors, type Deck, type Result } from "./planner.ts";
 import { toInput, type Profile, type Selection } from "./profile.ts";
-import { Cover, Level } from "./ui.tsx";
+import { Cover, HelperBreakOptions, Level } from "./ui.tsx";
 
 const isPercentAxis = (axis: string) => axis === "SP補正" || axis === "レッスンボーナス";
 const value = (n: number, axis: string) => isPercentAxis(axis) ? n / 10 + "%" : String(n);
@@ -178,17 +178,7 @@ export function Results({ profile, knowledge, select, edit }: Props) {
         </div>
         <div className="actions">
           <Breakdown deck={deck} selection={s}/>
-          {helperOnly && <label>助っ人の上限解放
-            <select value={s.helperBreaks?.[helper.id] ?? ""} onChange={e => {
-              const helperBreaks = { ...s.helperBreaks };
-              if (e.target.value === "") delete helperBreaks[helper.id];
-              else helperBreaks[helper.id] = Number(e.target.value);
-              select({ helperBreaks, helperLevels: { ...s.helperLevels, [helper.id]:helper.level } });
-            }}>
-              <option value="">未入力</option>
-              {card.caps.map((cap,n) => <option key={n} value={n} disabled={cap < helper.level}>{n}凸</option>)}
-            </select>
-          </label>}
+          {helperOnly && <HelperBreakOptions id={helper.id} level={helper.level} selection={s} select={select}/>}
           {helperOnly ? <>
             <button className="link" onClick={() => select({ helperId: null, excludeHelpers: [...s.excludeHelpers,helper.id] })}>借りられない</button>
             {confirmed ? <button onClick={() => select({ helperId: null })}>確定を解除</button> :

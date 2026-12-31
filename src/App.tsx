@@ -11,7 +11,7 @@ import { load, initialProfile, type Profile, type Selection } from "./profile.ts
 import { ScenarioPanel, Stats } from "./Scenario.tsx";
 import { Inventory } from "./Inventory.tsx";
 import { Results } from "./Results.tsx";
-import { Cover, Icon, Level, Thumbnail } from "./ui.tsx";
+import { Cover, HelperBreakOptions, Icon, Level, Thumbnail } from "./ui.tsx";
 import "./app.css";
 
 function readProfile() {
@@ -249,17 +249,7 @@ export function App() {
                 return <>
                   <Level key={s.helperId} label="指定助っ人のLv" value={helperLevel}
                     max={helperCard.caps[s.helperBreaks?.[s.helperId] ?? 4]} onChange={lv => select({ helperLevels: { ...s.helperLevels, [s.helperId!]: lv } })}/>
-                  <label>指定助っ人の上限解放
-                    <select value={s.helperBreaks?.[s.helperId] ?? ""} onChange={e => {
-                      const helperBreaks = { ...s.helperBreaks };
-                      if (e.target.value === "") delete helperBreaks[s.helperId!];
-                      else helperBreaks[s.helperId!] = Number(e.target.value);
-                      select({ helperBreaks, helperLevels: { ...s.helperLevels, [s.helperId!]: helperLevel } });
-                    }}>
-                      <option value="">未入力</option>
-                      {helperCard.caps.map((cap,n) => <option key={n} value={n} disabled={cap < helperLevel}>{n}凸</option>)}
-                    </select>
-                  </label>
+                  <HelperBreakOptions key={"break-"+s.helperId} id={s.helperId} level={helperLevel} selection={s} select={select}/>
                 </>;
               })() :
                 !personal && <select aria-label="助っ人候補の範囲" value={s.samplePool ? "sample" : "all"} onChange={e => select({ samplePool: e.target.value === "sample" })}>

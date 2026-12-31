@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { cardFor, catalog, idolFor, personal, plans } from "./catalog.ts";
+import { helperBreakChange, type Selection } from "./profile.ts";
 import { parseLevelInput, shortCardId, stepLevel, typeTone } from "./inventory-helpers.ts";
 
 const paths = {
@@ -11,6 +12,7 @@ const paths = {
   close: "M6 6l12 12M6 18L18 6",
   back: "M20 12H4m7-7-7 7 7 7",
   tune: "M4 7h5m4 0h7M4 17h10m4 0h2M9 4v6h4V4zM14 14v6h4v-6z",
+  chevron: "M6 9l6 6 6-6",
   plus: "M12 5v14M5 12h14",
 };
 export function Icon({ name }: { name: keyof typeof paths }) {
@@ -83,6 +85,30 @@ export function Cover({ id, hideImage = false }: { id: string; hideImage?: boole
     </>}
     <text x="8" y="33" fill="white" fontSize="31" fontWeight="900" fontStyle="italic">{id}</text>
   </svg>;
+}
+
+export function LimitBreakOptions({ label, caps, value, minCap = 1, onChange }: {
+  label: string; caps: number[]; value?: number; minCap?: number;
+  onChange: (value?: number) => void;
+}) {
+  return <details className="limit-break">
+    <summary>上限解放{value === undefined ? "（任意）" : ` ${value}凸・上限Lv${caps[value]}`}</summary>
+    <select aria-label={label} value={value ?? ""}
+      onChange={e => onChange(e.target.value === "" ? undefined : Number(e.target.value))}>
+      <option value="">未指定</option>
+      {caps.map((cap, n) => <option key={n} value={n} disabled={cap < minCap}>{n}凸・上限Lv{cap}</option>)}
+    </select>
+    <small>Lvの上限と攻略情報の凸数条件に使います。</small>
+  </details>;
+}
+
+export function HelperBreakOptions({ id, level, selection, select }: {
+  id: string; level: number; selection: Selection; select: (patch: Partial<Selection>) => void;
+}) {
+  const card = cardFor(id);
+  return <LimitBreakOptions label={`助っ人「${card.name}」の上限解放`} caps={card.caps}
+    value={selection.helperBreaks?.[id]} minCap={level}
+    onChange={value => select(helperBreakChange(selection, id, level, value))}/>;
 }
 
 export function Level({ label, value, max, onChange, stepper = false, commitDelayMs = 0 }: {
