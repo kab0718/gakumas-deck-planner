@@ -22,3 +22,5 @@ shared/src/*
 !shared/src/conditions.ts
 !tasks.mjs
 !gemini.mjs
+!automatic.mjs
+!discovery.mjs

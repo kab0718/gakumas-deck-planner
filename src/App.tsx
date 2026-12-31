@@ -1,4 +1,4 @@
-import { previewBackup, terminal, persist, warning } from "./terminal.ts";
+import { previewBackup, updatedEdition, terminal, persist, warning } from "./terminal.ts";
 import { reconcile } from "./sync.ts";
 import { SyncPanel } from "./SyncPanel.tsx";
 import { Imports } from "./Imports.tsx";
@@ -181,7 +181,12 @@ export function App() {
       </div>
       {warning && <p className="notice" role="alert">{warning} <button onClick={()=>location.reload()}>再試行</button></p>}
       {(import.meta.env.MODE === "cloud" || (import.meta.env.DEV && import.meta.env.MODE === "rehearsal")) && terminal() && !locked && !error &&
-        <SyncPanel key={restores} profile={profile} commit={async (next,base)=>{
+        <SyncPanel key={restores} profile={profile} onSynced={async ()=>{
+          const before=latest.current;
+          if (before.knowledgeKey!==profile.knowledgeKey) return;
+          const edition=await updatedEdition(before);
+          if (edition && latest.current.knowledgeKey===before.knowledgeKey) await commitEdition(before,edition);
+        }} commit={async (next,base)=>{
           const before=latest.current;
           await persist(next,base);
           if (latest.current!==before) return;

@@ -12,14 +12,20 @@ type Dispatch = (task:{master:string;id:number;requestKey:string;attempt:number}
 type Run = { budgetYen?:number; claim?:{sourceId:number;started:string}; attempt?:number; dispatchedAt?:string; retryOf?:number; id:number; requestKey:string; sourceIds:number[]; status:string; force:boolean; results:Outcome[];
   createdAt:string; finishedAt?:string; extractor:string; modelVersion:string; promptVersion:string;
   usage:{apiCalls:number; estimatedYen:number} };
-type Edition = { id:number; created_at:string; rules:Rule[] };
+type Edition = { id:number; created_at:string; rules:Rule[]; automatic?:string[] };
+type AutomaticRun = {
+  id:number; epoch:number; started:string; goal:Rule["goal"]; status:string; reservedYen:number; edition?:number;
+  results:{url?:string; position?:string; reason:string; attempted?:boolean; evidence?:unknown}[];
+};
 export type Master = {
   revision:string; updatedAt:string;
   cards:Record<string,{name:string; plan:string; max:number; caps:number[]}>;
   idols:Record<string,{plan:string; trainingMax:number; awakeningMax:number}>;
 };
-export type Records = { sources:Source[]; updates:Draft[]; runs:Run[]; editions:Edition[]; sequence:number };
-export const empty = ():Records => ({sources:[],updates:[],runs:[],editions:[],sequence:0});
+export type Records = { sources:Source[]; updates:Draft[]; runs:Run[]; editions:Edition[]; sequence:number;
+  automaticRuns:AutomaticRun[]; automation:{paused:boolean; epoch:number; blocked:string[]} };
+export const empty = ():Records => ({sources:[],updates:[],runs:[],editions:[],sequence:0,
+  automaticRuns:[],automation:{paused:false,epoch:0,blocked:[]}});
 export interface Repository {
   load(revision:string):Promise<Records>;
   save(revision:string, data:Records):Promise<void>;
@@ -60,7 +66,7 @@ export const fixture:Extractor = {
   },
 };
 
-function canonical(raw:unknown) {
+export function canonical(raw:unknown) {
   if (typeof raw!=="string" || raw.length>2048 || !/^https:\/\//i.test(raw)) return "";
   try {
     const u = new URL(raw);
@@ -77,7 +83,7 @@ const now = () => new Date().toISOString();
 const paymentProblem="Google AI Studio で Gemini API の前払い残高を確認し、残高の回復後に情報源を選んで更新してください。";
 const goalOK = (g:unknown) => g==="qualifier_stable" || g==="final_high";
 const text = (v:unknown,max=500) => typeof v==="string" && v.trim().length>0 && v.length<=max;
-function problem(rule:Memo,m:Master) {
+export function problem(rule:Memo,m:Master) {
   if (!Object.hasOwn(m.cards,rule.cardId) || (rule.partner && !Object.hasOwn(m.cards,rule.partner.cardId)))
     return ["unknown_card","未登録のカードです"];
   if (rule.modeId!=="hif" || !goalOK(rule.goal) ||
@@ -132,6 +138,25 @@ function check(d:Draft,m:Master) {
   if (!error) d.rule.sourceId=d.rule.url;
 }
 function publicItem<T extends {requestKey:string}>({requestKey:_,...rest}:T) { return rest; }
+
+// A manual correction takes precedence even if it changes the slot or level.
+export function overlaps(a:Memo,b:Memo) {
+  const cards=(r:Memo)=>JSON.stringify([r.cardId,r.partner?.cardId].sort());
+  return a.goal===b.goal && cards(a)===cards(b) &&
+    (a.planId===b.planId || a.planId==="any" || b.planId==="any") &&
+    (!a.idolId || !b.idolId || a.idolId===b.idolId);
+}
+export function recommendationKey(rule:Memo) {
+  const terms=[rule,...(rule.partner ? [rule.partner]:[])].map(r=>
+    JSON.stringify([r.cardId,r.slot,r.minLevel,r.minLimitBreak])).sort();
+  return JSON.stringify([rule.goal,rule.planId,rule.idolId,rule.minTraining,rule.minAwakening,terms,rule.direction]);
+}
+export function publishEdition(data:Records,rules:Rule[],automatic:string[]) {
+  if (!data.editions.length) data.editions.push({id:++data.sequence,created_at:now(),rules:[]});
+  data.editions.unshift({id:++data.sequence,created_at:now(),rules,automatic});
+  data.editions=data.editions.slice(0,4);
+  return data.sequence;
+}
 
 export function createApi(masters:Master[], repo:Repository=memory(),
     enqueue:(task:()=>Promise<void>)=>void=task=>queueMicrotask(()=>{
@@ -356,6 +381,10 @@ export function createApi(masters:Master[], repo:Repository=memory(),
       const linked=new Set(visible.flatMap(r=>r.sourceIds));
       const otherMasters=(await Promise.all(masters.filter(v=>v!==m).map(inspect))).filter(v=>v.ruleCount);
       return {master:m.revision,version:data.editions[0]?.id ?? 0,rules:data.editions[0]?.rules ?? [],
+        automation:cloud && m.revision!=="hif-test-1" ? {
+          paused:data.automation.paused,epoch:data.automation.epoch,
+          runs:data.automaticRuns.map(({results,...run})=>({...run,results:results.map(({evidence:_,attempted:__,...item})=>item)})),
+        } : undefined,
         publishedAt:data.editions[0]?.created_at ?? null, previous:data.editions.slice(1,4).map(({id,created_at})=>({id,created_at})),
         updates:data.updates.filter(v=>v.status!=="approved").filter((v,i)=>i<50 || visible.some(r=>r.id===v.runId)).map(publicItem),
         sources:data.sources.filter((v,i)=>i<100 || linked.has(v.id)),runs:visible.map(r=>({
@@ -389,6 +418,11 @@ export function createApi(masters:Master[], repo:Repository=memory(),
       if (new TextEncoder().encode(JSON.stringify(b.rule)).length>8192) throw new Failure(413);
       body=publicItem(createDraft(requestKey(b.requestKey),b.rule));
       status=202;
+    } else if (action==="/automation" && cloud && m.revision!=="hif-test-1") {
+      if (typeof b.paused!=="boolean") throw new Failure(422);
+      if (b.epoch!==data.automation.epoch) throw new Failure(409);
+      data.automation.paused=b.paused;
+      data.automation.epoch++;
     } else if (action==="/sources") {
       const url=canonical(b.url), goal=b.goal ?? "qualifier_stable";
       if (!url || !goalOK(goal) || !text(b.title,120)) throw new Failure(422);
@@ -487,9 +521,23 @@ export function createApi(masters:Master[], repo:Repository=memory(),
     } else if (match || ["/approve_batch","/restore","/remove"].includes(action)) {
       if (b.base!==(active?.id ?? 0)) throw new Failure(409);
       let rules=active?.rules ?? [];
-      if (action==="/restore") rules=requireItem(data.editions.find(e=>e.id===b.edition)).rules;
-      else if (action==="/remove") {
-        requireItem(rules.find(r=>r.sourceId===b.sourceId));
+      let automatic=active?.automatic ?? [];
+      const block=(rule:Rule)=>{
+        const key=recommendationKey(rule);
+        if (!data.automation.blocked.includes(key)) data.automation.blocked.push(key);
+      };
+      if (action==="/restore") {
+        const restored=requireItem(data.editions.find(e=>e.id===b.edition));
+        for (const r of rules) if (automatic.includes(r.url) &&
+          !restored.rules.some(v=>recommendationKey(r)===recommendationKey(v) &&
+            r.url===v.url && r.position===v.position && r.reason===v.reason)) block(r);
+        rules=restored.rules;
+        automatic=restored.automatic ?? [];
+        data.automation.paused=true;
+        data.automation.epoch++;
+      } else if (action==="/remove") {
+        const removed=requireItem(rules.find(r=>r.sourceId===b.sourceId));
+        if (automatic.includes(removed.url)) block(removed);
         rules=rules.filter(r=>r.sourceId!==b.sourceId);
       } else {
         const selected=match ? [Number(match[1])] : ids(b.ids).sort((a,b)=>a-b);
@@ -500,12 +548,11 @@ export function createApi(masters:Master[], repo:Repository=memory(),
           d.status="approved";
           const source=data.sources.find(s=>s.id===d.sourceRecordId);
           if (source) source.lastAppliedAt=now();
-          rules=[...rules.filter(r=>r.sourceId!==d.rule.url),{...d.rule,status:"approved",sourceId:d.rule.url,checkedAt:d.checkedAt}];
+          rules=[...rules.filter(r=>r.sourceId!==d.rule.url && !(automatic.includes(r.url) && overlaps(r,d.rule))),{...d.rule,status:"approved",sourceId:d.rule.url,checkedAt:d.checkedAt}];
+          automatic=automatic.filter(url=>url!==d.rule.url);
         }
       }
-      if (!active) data.editions.push({id:++data.sequence,created_at:now(),rules:[]});
-      data.editions.unshift({id:++data.sequence,created_at:now(),rules});
-      data.editions=data.editions.slice(0,4);
+      publishEdition(data,rules,automatic.filter(url=>rules.some(r=>r.url===url)));
     } else throw new Failure(404);
     await repo.save(m.revision,data);
     for (const [kind,id] of jobs) {

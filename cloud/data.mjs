@@ -32,7 +32,8 @@ export function createApi(db=createDatabase(),auth=new GoogleAuth({
     // A fixture recommendation must never enter a personal approval queue.
     const disabled={...policy(process.env),extract:async()=>({errorKind:"ai_disabled"})};
     const analysis=meta.version===version ? (extractor?.name ? undefined : extractor) : extractor ?? disabled;
-    const knowledge=createKnowledge([master],repository(db,collection,seed),undefined,analysis,true,dispatch);
+    const repo=repository(db,collection,seed);
+    const knowledge=createKnowledge([master],repo,undefined,analysis,true,dispatch);
     async function currentEdition() {
       const ref=db.collection(collection).doc(meta.version);
       const edition=await db.runTransaction(async tx=>{
@@ -42,9 +43,9 @@ export function createApi(db=createDatabase(),auth=new GoogleAuth({
         if (row?.id!==id) throw Error("Missing edition");
         return row;
       });
-      return {...edition,master:meta.version,version:edition.id};
+      return {id:edition.id,created_at:edition.created_at,rules:edition.rules,master:meta.version,version:edition.id};
     }
-    return {sync,knowledge,currentEdition};
+    return {sync,knowledge,currentEdition,master,repo};
   }
   let personal;
   async function loadPersonal(){
@@ -124,7 +125,11 @@ export function createApi(db=createDatabase(),auth=new GoogleAuth({
       default:return res.writeHead(404).end();
     }
   };
-  return Object.assign(handle,{async processTask(task) {
+  return Object.assign(handle,{async scheduled(update,time) {
+    if (!revision || !update) return;
+    const {master,repo}=await loadPersonal();
+    await update(master,repo,time);
+  },async processTask(task) {
     const selected=task.master===version ? await load() :
       revision && task.master===revision ? await loadPersonal() : undefined;
     if (!selected) throw Error("Unknown task master");
