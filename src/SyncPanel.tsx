@@ -24,7 +24,7 @@ const show=(v:Value)=>!v ? "削除" : "level" in v ? "Lv"+v.level+"・"+(v.limit
   "特訓"+(v.training ?? "未設定")+"・才能開花"+(v.awakening ?? "未設定");
 
 type Review={profile:Profile;remote:Snapshot;diff:ReturnType<typeof reconcile>};
-export function SyncPanel({profile,commit}:{profile:Profile;commit:(next:Profile,base:Snapshot)=>Promise<void>}) {
+export function SyncPanel({profile,commit,onSynced}:{profile:Profile;onSynced:()=>Promise<void>;commit:(next:Profile,base:Snapshot)=>Promise<void>}) {
   const [base,setBase]=useState<Snapshot|undefined>(()=>terminal()?.sync);
   async function stop() {
     try { await persist(undefined,null); }
@@ -103,6 +103,10 @@ export function SyncPanel({profile,commit}:{profile:Profile;commit:(next:Profile
       setReview(pending.length ? {profile:resultProfile,
         remote:saved,diff:{send:[],receive:{},conflicts:pending}} : undefined);
       setMessage(pending.length ? "競合しています。残す内容を選んでください":"同期済み");
+      if (!pending.length && import.meta.env.MODE==="cloud") {
+        try { await onSynced(); }
+        catch { setMessage("手持ちは同期済みです。攻略情報は端末の版を維持しています。"); }
+      }
     } catch {
       setReview(undefined);
       setMessage("未同期です。通信と同期先の版を確認してください");

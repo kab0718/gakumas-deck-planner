@@ -129,21 +129,7 @@ test("private catalog is pinned, gated and isolated from sample profiles",async 
   assert.equal(Object.keys(await (await get(sync)).json()).length,2);
 });
 
-// Model document reads separately from ordered subcollection queries.
-function knowledgeStore() {
-  const rows=new Map();
-  const collection=path=>({
-    doc:id=>({path:path+"/"+id,collection:key=>collection(path+"/"+id+"/"+key)}),
-    orderBy:()=>({prefix:path+"/"})
-  });
-  const snapshot=value=>({data:()=>structuredClone(value),get:key=>value?.[key]});
-  return {collection,runTransaction:fn=>fn({
-    get:async ref=>ref.prefix ? {docs:[...rows].filter(([key])=>key.startsWith(ref.prefix))
-      .map(([,value])=>value).sort((a,b)=>b.id-a.id).map(snapshot)} : snapshot(rows.get(ref.path)),
-    set:(ref,value)=>rows.set(ref.path,structuredClone(value)),
-    delete:ref=>rows.delete(ref.path)
-  })};
-}
+import {knowledgeStore} from "./test-store.mjs";
 
 test("cloud manual knowledge, conflicts, three generations and master isolation",async t=>{
   const revision="a".repeat(40);

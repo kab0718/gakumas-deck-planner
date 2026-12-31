@@ -1,7 +1,7 @@
 import type { Firestore } from "@google-cloud/firestore";
 import { empty, Failure, type Records, type Repository } from "./knowledge.ts";
 
-const tables = ["sources","runs","updates","editions"] as const;
+const tables = ["sources","runs","updates","editions","automaticRuns"] as const;
 export function repository(db:Firestore, collection="rehearsal", seed:Records["editions"]=[]):Repository {
   const snapshots=new WeakMap<Records,{generation:number; previous:Records}>();
   return {
@@ -10,6 +10,7 @@ export function repository(db:Firestore, collection="rehearsal", seed:Records["e
       const data=empty();
       const generation=await db.runTransaction(async tx=>{
         const meta=await tx.get(ref);
+        data.automation=meta.get("automation") ?? empty().automation;
         data.sequence=meta.get("sequence") ?? 0;
         for (const key of tables) {
           const rows=await tx.get(ref.collection(key).orderBy("id","desc"));
@@ -41,7 +42,7 @@ export function repository(db:Firestore, collection="rehearsal", seed:Records["e
           }
           for (const id of old.keys()) tx.delete(ref.collection(key).doc(String(id)));
         }
-        tx.set(ref,{revision,sequence:data.sequence,generation:snapshot.generation+1,
+        tx.set(ref,{revision,automation:data.automation,sequence:data.sequence,generation:snapshot.generation+1,
           current:data.editions[0]?.id ?? 0},{merge:true});
       });
       snapshots.set(data,{generation:snapshot.generation+1,previous:structuredClone(data)});

@@ -31,6 +31,10 @@ type ExtractorInfo = {
 type ExampleSource = { url: string; title: string; goal: Goal };
 type OtherMaster = { revision: string; editionVersion: number; ruleCount: number };
 type State = Knowledge & {
+  automation?: { paused:boolean; epoch:number; runs:{
+    id:number; started:string; goal:Goal; status:string; reservedYen:number; edition?:number;
+    results:{url?:string; position?:string; reason:string}[];
+  }[] };
   previous: { id: number; created_at: string }[];
   updates: Draft[];
   sources?: SourceItem[];
@@ -54,7 +58,7 @@ const runStatusLabel: Record<RunItem["status"], string> = {
   queued: "受付済み", running: "解析中", completed: "完了", partial: "一部失敗", failed: "失敗",
 };
 const errorKindLabel: Record<string, string> = {
-  timeout: "タイムアウト", rate_limit: "利用上限", fetch_error: "取得失敗",
+  stopped:"停止中", unverified_source:"出典を確認できません", timeout: "タイムアウト", rate_limit: "利用上限", fetch_error: "取得失敗",
   payment_required: "Gemini API 前払い残高不足（HTTP 402）",
   invalid_input: "形式不備", unknown_card: "不明カード", ai_disabled: "AI無効",
   billing_unknown: "課金結果不明", budget_exceeded:"予算超過", estimate_unknown:"費用見積不能",
@@ -117,6 +121,7 @@ export function KnowledgePanel({ current, selection, apply }: Props) {
   const partnerCandidates = candidates.filter(c => c.id !== chosen.id);
   const activePartner = partnerCandidates.find(c => c.id === partnerId);
 
+  const automation = data?.automation;
   const sources = data?.sources ?? [];
   const runs = data?.runs ?? [];
   const extractor = data?.extractor;
@@ -177,6 +182,25 @@ export function KnowledgePanel({ current, selection, apply }: Props) {
     </p>
     {error && <p role="alert" className="notice">{error}</p>}
     {message && <p role="status">{message}</p>}
+
+    {automation && <details className="sheet">
+      <summary>自動更新の履歴と設定{automation.paused && " ・ 停止中"}</summary>
+      <p>サーバーで設定した定期検索に適用します。手動修正を優先し、旧版に戻すと自動更新を停止します。</p>
+      <button disabled={busy} onClick={()=>run(async ()=>{
+        const next: State=await request("/automation",{paused:!automation.paused,epoch:automation.epoch});
+        if (!validKnowledge(next)) throw Error("攻略情報を確認できません。");
+        setData(next);
+      })}>{automation.paused ? "定期更新の停止を解除":"定期更新を停止"}</button>
+      {!automation.runs.length && <p>実行履歴はありません。外部サービスは初期設定では無効です。</p>}
+      {automation.runs.map(item=><details key={item.id} className="observation">
+        <summary>{date(item.started)} ・ {goals[item.goal]} ・ {({
+          running:"実行中",interrupted:"中断",failed:"更新失敗",completed:"確認済み",empty:"対象なし",stopped:"停止",
+        } as Record<string,string>)[item.status]}{item.edition && " ・ v"+item.edition} ・ 予約額 {item.reservedYen}円</summary>
+        {item.results.map((v,i)=><p key={i}>{errorKindLabel[v.reason] ?? v.reason}
+          {v.url && <> ・ <a href={v.url} target="_blank" rel="noreferrer">{v.url}</a></>}
+          {v.position && " ・ "+v.position}</p>)}
+      </details>)}
+    </details>}
 
     <section className="sheet sources-sheet">
       <div className="heading">
