@@ -33,11 +33,16 @@ function safeGroundingUrl(raw) {
   return canonical(raw);
 }
 
+const NON_TLD_EXT=new Set(["html","htm","php","asp","aspx","jsp","pdf","png","jpg","jpeg","gif","svg","webp",
+  "css","js","mjs","cjs","ts","tsx","jsx","json","xml","txt","md","csv","zip","tar","gz","mp4","mp3","wav",
+  "beta","alpha","rc","exe","dmg","apk","ipa"]);
+
 function validPublicDomain(raw) {
   if (typeof raw!=="string") return false;
   const host=raw.trim().toLowerCase();
-  return /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(host) &&
-    host!==REDIRECT_HOST && !/\.(local|internal|localhost|invalid)$/.test(host);
+  if (!/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(host)) return false;
+  const tld=host.slice(host.lastIndexOf(".")+1);
+  return host!==REDIRECT_HOST && !NON_TLD_EXT.has(tld) && !/\.(local|internal|localhost|invalid)$/.test(host);
 }
 
 function chunkDomain(web,url) {
@@ -45,12 +50,12 @@ function chunkDomain(web,url) {
   const host=new URL(url).hostname.toLowerCase();
   if (host!==REDIRECT_HOST && validPublicDomain(host)) return host;
   if (typeof web?.title==="string") {
-    const trimmed=web.title.trim().toLowerCase();
-    if (validPublicDomain(trimmed)) return trimmed;
+    const trimmed=web.title.trim();
+    if (trimmed===trimmed.toLowerCase() && validPublicDomain(trimmed)) return trimmed;
     let found="";
-    const re=/(?:^|[\s|/｜\-–—(（\[【])((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63})(?=$|[\s|/｜\-–—)）\]】])/gi;
+    const re=/(?:^|[\s|/｜\-–—(（\[【])((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63})(?=$|[\s|/｜\-–—)）\]】])/g;
     for (const match of web.title.matchAll(re)) {
-      if (validPublicDomain(match[1])) found=match[1].toLowerCase();
+      if (validPublicDomain(match[1])) found=match[1];
     }
     if (found) return found;
   }
@@ -349,15 +354,12 @@ function parseGrounded(result,goal,master) {
       if (nonNegative(start) && nonNegative(end) && end>start && end<=part.byteLen) {
         supports.push({start:part.byteOffset+start,end:part.byteOffset+end,indices});
       }
-    } else if (typeof seg.text==="string" && seg.text.trim().length>=2) {
-      let from=0;
-      while (from<part.text.length) {
-        const idx=part.text.indexOf(seg.text,from);
-        if (idx<0) break;
+    } else if (typeof seg.text==="string" && seg.text.trim().length>=6) {
+      const idx=part.text.indexOf(seg.text);
+      if (idx>=0 && part.text.indexOf(seg.text,idx+1)<0) {
         const start=Buffer.byteLength(part.text.slice(0,idx),"utf8");
         const end=start+Buffer.byteLength(seg.text,"utf8");
         supports.push({start:part.byteOffset+start,end:part.byteOffset+end,indices});
-        from=idx+seg.text.length;
       }
     }
   }

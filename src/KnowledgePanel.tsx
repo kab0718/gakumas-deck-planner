@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { idols, cards, cardFor, goals, idolFor, plans, version, type Goal } from "./catalog.ts";
 import { validKnowledge, type Knowledge, type Rule } from "./knowledge.ts";
-import { validSearchSuggestion } from "./groundingSuggestion.ts";
+import { suggestionSrcDoc, validSearchSuggestion } from "./groundingSuggestion.ts";
 import { inProgress, type RefreshRun, type RefreshState } from "./knowledgeRefresh.ts";
 import type { Selection } from "./profile.ts";
 
@@ -224,13 +224,13 @@ export function KnowledgePanel({ current, selection, apply, refreshState, startR
           <iframe
             className="suggestion-frame"
             title={"Google 検索サジェスト（" + (goals[s.goal] ?? s.goal) + "）"}
-            sandbox="allow-popups allow-popups-to-escape-sandbox allow-top-navigation-by-user-activation"
+            sandbox="allow-popups allow-popups-to-escape-sandbox"
             referrerPolicy="no-referrer"
-            srcDoc={s.renderedContent}
+            srcDoc={suggestionSrcDoc(s.renderedContent)}
           />
         </div>)}
       </div>}
-      {latestRun && <details>
+      {latestRun && <details className="refresh-results">
         <summary>直近の更新結果・出典と判定理由（{date(latestRun.started)} ・ 予約額 {latestRun.reservedYen}円）</summary>
         {!latestRun.results.length && <p>該当する候補はありませんでした。</p>}
         {latestRun.results.map((v,i)=><p key={i}>{v.goal && goals[v.goal]+" ・ "}{errorKindLabel[v.reason] ?? v.reason}

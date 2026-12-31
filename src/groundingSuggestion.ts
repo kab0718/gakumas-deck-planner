@@ -2,7 +2,7 @@ const MAX_BYTES = 65536;
 const SAFE_TAGS = new Set([
   "style", "div", "span", "a", "svg", "g", "path", "circle", "ellipse", "rect",
   "line", "polygon", "polyline", "defs", "clippath", "lineargradient",
-  "radialgradient", "stop", "mask", "symbol", "title", "desc",
+  "radialgradient", "stop", "mask", "symbol", "desc",
   "p", "ul", "ol", "li", "b", "strong", "i", "em", "small", "br", "img",
   "section", "nav", "header", "footer", "figure", "figcaption", "label",
   "h1", "h2", "h3", "h4", "h5", "h6",
@@ -22,6 +22,13 @@ function safeHttps(value: string) {
 
 function safeCss(css: string) {
   return !/<|@import|javascript:|vbscript:|expression\s*\(|-moz-binding|behavior\s*:/i.test(css);
+}
+
+// Wrap unmodified Search Suggestions HTML in a standards-mode shell with <base target="_blank">
+// so chips without an explicit target open in a new tab instead of failing inside the sandboxed iframe.
+// Per CSP3, base-uri 'none' only restricts <base href>, not <base target>.
+export function suggestionSrcDoc(renderedContent: string) {
+  return `<!doctype html><html><head><meta charset="utf-8"><base target="_blank"></head><body style="margin:0">${renderedContent}</body></html>`;
 }
 
 // Validate Google Search Suggestions HTML without modifying it so ToS display rules stay intact.
@@ -50,12 +57,7 @@ export function validSearchSuggestion(html: unknown): html is string {
     i = lt + 1;
     if (i >= n) return false;
 
-    if (html.startsWith("!--", i)) {
-      const end = html.indexOf("-->", i + 3);
-      if (end < 0) return false;
-      i = end + 3;
-      continue;
-    }
+    // Reject comments, declarations, and processing instructions to prevent parser differentials.
     if (html[i] === "!" || html[i] === "?") return false;
 
     const closing = html[i] === "/";
@@ -125,7 +127,11 @@ export function validSearchSuggestion(html: unknown): html is string {
       }
     }
 
-    if (tag === "style" && !selfClosing) inStyle = true;
+    // In HTML5, <style/> is not void and opens RAWTEXT mode; reject self-closing <style/>.
+    if (tag === "style") {
+      if (selfClosing) return false;
+      inStyle = true;
+    }
   }
 
   return !inStyle && anchorCount >= 1;

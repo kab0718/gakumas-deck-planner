@@ -372,4 +372,41 @@ test("google_search grounding uses realistic token cap, validates groundingSuppo
     assert.fail("should not call generateContent");
   });
   assert.equal((await tight.ground("qualifier_stable",master,"ground-tight")).errorKind,"estimate_unknown");
+
+  // Non-domain dotted strings in redirect titles and repeated/short seg.text without endIndex are rejected.
+  const itemA={modeId:"hif",goal:"qualifier_stable",planId:"sense",cardId:"A",cardName:"確認A",
+    slot:"helper",minLevel:40,direction:"recommend",position:"確認Aの推奨",reason:"SP発生率が高い"};
+  const itemB={modeId:"hif",goal:"qualifier_stable",planId:"sense",cardId:"B",cardName:"確認B",
+    slot:"helper",minLevel:40,direction:"recommend",position:"確認Bの推奨",reason:"体力回復が高い"};
+  const multiText=JSON.stringify({items:[itemA,itemB]});
+  const aStart=Buffer.byteLength('{"items":[',"utf8");
+  const aEnd=aStart+Buffer.byteLength(JSON.stringify(itemA),"utf8");
+  const strict=gemini(groundingEnv,ledger(db),async(url,options)=>{
+    if (options.method==="GET") return Response.json({name:"models/gemini-test",inputTokenLimit:1048576,outputTokenLimit:8192});
+    if (url.endsWith(":countTokens")) return Response.json({totalTokens:400});
+    return Response.json({candidates:[{
+      finishReason:"STOP",
+      content:{parts:[{text:multiText}]},
+      groundingMetadata:{
+        searchEntryPoint:{renderedContent:suggestion},
+        groundingChunks:[
+          {web:{uri:"https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQ1000000001",title:"index.html"}},
+          {web:{uri:"https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQ1000000002",title:"guide.pdf"}},
+          {web:{uri:"https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQ1000000003",title:"ver.beta"}},
+          {web:{uri:"https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQ1000000004",title:"Dr.Mario"}},
+          {web:{uri:"https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQ1000000005",title:"seesaawiki.jp"}},
+        ],
+        groundingSupports:[
+          // itemA only cites non-domain titles -> rejected as unverified_source
+          {segment:{startIndex:aStart,endIndex:aEnd},groundingChunkIndices:[0,1,2,3]},
+          // repeated field text without endIndex ("recommend") must NOT credit itemA or itemB
+          {segment:{text:"recommend"},groundingChunkIndices:[4]},
+        ],
+      },
+    }]});
+  });
+  const strictRes=await strict.ground("qualifier_stable",master,"ground-strict");
+  assert.equal(strictRes.items.length,2);
+  assert.equal(strictRes.items[0].reason,"unverified_source");
+  assert.equal(strictRes.items[1].reason,"unverified_source");
 });

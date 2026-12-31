@@ -47,7 +47,7 @@ const redirectUrl=(token="AUZIYQtoken1234567890")=>"https://vertexaisearch.cloud
 const sampleSuggestion=(label="H.I.F 攻略")=>
   `<style>.container{display:flex;align-items:center}.chip{border:1px solid #dadce0;border-radius:16px;padding:4px 12px}</style>`+
   `<div class="container"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 2L2 22h20z"/></svg>`+
-  `<a class="chip" href="https://vertexaisearch.cloud.google.com/grounding-api-redirect/SUGGESTION1234567890" target="_blank">${label}</a></div>`;
+  `<a class="chip" href="https://vertexaisearch.cloud.google.com/grounding-api-redirect/SUGGESTION1234567890">${label}</a></div>`;
 
 function buildGroundedResponse(items,chunks,options={}) {
   const suggestion="suggestion" in options ? options.suggestion : (chunks.length ? sampleSuggestion() : undefined);
@@ -333,6 +333,28 @@ test("separate items for the same claim across two independent sites corroborate
   assert.equal(state.rules.length,1);
   assert.equal(state.rules[0].goal,"qualifier_stable");
   assert.equal(state.automation.runs[0].results.find(r=>r.goal==="final_high").reason,"独立した出典が不足");
+});
+
+test("three corroborated cards sharing two chunk URLs adopt up to unique sourceId capacity without displacing rules",async t=>{
+  const s=await setup(t);
+  s.goals.qualifier_stable=()=>({
+    chunks:[
+      {uri:s.nextRedirect(),title:"seesaawiki.jp"},
+      {uri:s.nextRedirect(),title:"game8.jp"},
+    ],
+    items:[
+      {payload:defaultRule("qualifier_stable","H1"),chunkIndices:[0,1]},
+      {payload:defaultRule("qualifier_stable","H2"),chunkIndices:[0,1]},
+      {payload:defaultRule("qualifier_stable","H3"),chunkIndices:[0,1]},
+    ],
+    suggestion:sampleSuggestion("H.I.F 選抜"),
+  });
+  s.goals.final_high=()=>({chunks:[],items:[]});
+  const state=await s.run();
+  assert.equal(state.rules.length,2);
+  assert.deepEqual(state.rules.map(r=>r.cardId),["H1","H2"]);
+  assert.ok(validKnowledge(state));
+  assert.equal(state.automation.runs[0].results[2].reason,"出典URLは別の条件で適用中");
 });
 
 test("missing or malicious search suggestions reject the run without publishing partial results",async t=>{

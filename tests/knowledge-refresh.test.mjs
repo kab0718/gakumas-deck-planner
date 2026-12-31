@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {refreshMonitor} from "../src/knowledgeRefresh.ts";
-import {validSearchSuggestion} from "../src/groundingSuggestion.ts";
+import {suggestionSrcDoc,validSearchSuggestion} from "../src/groundingSuggestion.ts";
 import {createProfileCommitter} from "../src/profileCommit.ts";
 import {sample} from "../src/profile.ts";
 
@@ -215,9 +215,12 @@ test("validSearchSuggestion accepts unmodified Google Search Suggestions HTML an
 </style>
 <div class="container">
   <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><defs><clipPath id="c0"><rect width="24" height="24"/></clipPath></defs><g clip-path="url(#c0)"><path d="M12 2L2 22h20z"/></g></svg>
-  <a class="chip" href="https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQ1234567890&option=1" target="_blank">学マス H.I.F 攻略</a>
+  <a class="chip" href="https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQ1234567890&option=1">学マス H.I.F 攻略</a>
 </div>`;
   assert.equal(validSearchSuggestion(validHtml),true);
+  const wrapped=suggestionSrcDoc(validHtml);
+  assert.ok(wrapped.includes('<base target="_blank">'));
+  assert.ok(wrapped.includes(validHtml));
   for (const bad of [
     "",
     "   ",
@@ -238,6 +241,11 @@ test("validSearchSuggestion accepts unmodified Google Search Suggestions HTML an
     '<style>.x{background:expression(alert(1))}</style><a href="https://www.google.com/search?q=1">q</a>',
     '<div style="background:url(https://evil.example/leak)"><a href="https://www.google.com/search?q=1">q</a></div>',
     '<style>.unclosed{}<a href="https://www.google.com/search?q=1">q</a>',
+    '<!-- comment --><a href="https://www.google.com/search?q=1">q</a>',
+    '<title><!--</title><meta http-equiv="refresh" content="0;url=https://evil.example"><script>alert(1)</script>--></title><a href="https://www.google.com/search?q=1">q</a>',
+    '<style/><!--</style><meta http-equiv="refresh" content="0;url=https://evil.example"><script>alert(1)</script>--><a href="https://www.google.com/search?q=1">q</a>',
+    '<style/><div><a href="https://www.google.com/search?q=1">q</a></div>',
+    '<title>x</title><a href="https://www.google.com/search?q=1">q</a>',
     '<a href="https://www.google.com/search?q=1">'+"x".repeat(70000)+"</a>",
   ]) {
     assert.equal(validSearchSuggestion(bad),false,"should reject: "+String(bad).slice(0,60));
