@@ -7,7 +7,6 @@ import {createApi} from "./data.mjs";
 import {sampleServer} from "./server.mjs";
 import {worker} from "./mock.mjs";
 import {automaticUpdates} from "./automatic.mjs";
-import {day} from "./discovery.mjs";
 import {gemini,ledger} from "./gemini.mjs";
 
 import {cards,idols,installPersonal} from "../src/catalog.ts";
@@ -24,15 +23,70 @@ const format="hif-device-1";
 const raw=JSON.stringify({format,data});
 const sha256=createHash("sha256").update(raw).digest("hex");
 const meta=JSON.stringify({format,sha256,version:revision,counts:{cards:cards.length,idols:idols.length}});
-const env={AUTO_MASTER_VERSION:revision,AI_MODEL:"gemini-test",GEMINI_API_KEY:"fake",AI_ENABLED:"1",AI_BUDGET_YEN:"100",
-  AI_INPUT_YEN_PER_MILLION:"1000",AI_OUTPUT_YEN_PER_MILLION:"2000",AI_MAX_OUTPUT_TOKENS:"500",
-  AI_MAX_INPUT_TOKENS:"2000",AI_TOOL_YEN:"0",AI_ALLOWED_HOSTS:"example.com,other.org,www.youtube.com",
-  AUTO_RIGHTS_CONFIRMED:"1",AUTO_ENABLED:"1",AUTO_SEARCH_YEN:"1",BRAVE_SEARCH_API_KEY:"test",YOUTUBE_API_KEY:"test"};
-const article={url:"https://example.com/a"};
-const video={id:"abcdefghijk"};
-const videoDetails=[{modality:"VIDEO",tokenCount:100}];
+
+// Notice: NO BRAVE_SEARCH_API_KEY, NO YOUTUBE_API_KEY, NO AUTO_SEARCH_YEN, NO AI_ALLOWED_HOSTS required!
+const env={
+  AUTO_MASTER_VERSION:revision,
+  AI_MODEL:"gemini-test",
+  GEMINI_API_KEY:"fake",
+  AI_ENABLED:"1",
+  AI_BUDGET_YEN:"100",
+  AI_INPUT_YEN_PER_MILLION:"100",
+  AI_OUTPUT_YEN_PER_MILLION:"400",
+  AI_MAX_OUTPUT_TOKENS:"1000",
+  AI_MAX_INPUT_TOKENS:"1048576",
+  AI_TOOL_YEN:"0",
+  AUTO_MAX_INPUT_TOKENS:"20000",
+  AUTO_GROUNDING_YEN:"2",
+  AUTO_RIGHTS_CONFIRMED:"1",
+  AUTO_ENABLED:"1",
+};
+
 const cardName=id=>cards.find(c=>c.id===id)?.name;
-const urlOf=s=>s.url ?? "https://www.youtube.com/watch?v="+s.id;
+const redirectUrl=(token="AUZIYQtoken1234567890")=>"https://vertexaisearch.cloud.google.com/grounding-api-redirect/"+token;
+const sampleSuggestion=(label="H.I.F 攻略")=>
+  `<style>.container{display:flex;align-items:center}.chip{border:1px solid #dadce0;border-radius:16px;padding:4px 12px}</style>`+
+  `<div class="container"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 2L2 22h20z"/></svg>`+
+  `<a class="chip" href="https://vertexaisearch.cloud.google.com/grounding-api-redirect/SUGGESTION1234567890" target="_blank">${label}</a></div>`;
+
+function buildGroundedResponse(items,chunks,options={}) {
+  const suggestion="suggestion" in options ? options.suggestion : (chunks.length ? sampleSuggestion() : undefined);
+  const {thought,supportOverride}=options;
+  const serialized=items.map(item=>JSON.stringify(item.payload));
+  const text='{"items":['+serialized.join(",")+"]}";
+  const parts=thought ? [{thought:true,text:thought},{text}] : [{text}];
+  const partIndex=thought ? 1 : 0;
+  const supports=supportOverride ?? [];
+  if (!supportOverride) {
+    let cursor='{"items":['.length;
+    for (let i=0;i<items.length;i++) {
+      const s=serialized[i];
+      const byteStart=Buffer.byteLength(text.slice(0,cursor),"utf8");
+      const byteEnd=byteStart+Buffer.byteLength(s,"utf8");
+      if (items[i].chunkIndices?.length) {
+        supports.push({
+          segment:{partIndex,startIndex:byteStart,endIndex:byteEnd,text:s},
+          groundingChunkIndices:items[i].chunkIndices,
+        });
+      }
+      cursor+=s.length+1;
+    }
+  }
+  const groundingMetadata={
+    groundingChunks:chunks.map(c=>({web:c})),
+    groundingSupports:supports,
+    ...(suggestion!==undefined ? {searchEntryPoint:{renderedContent:suggestion}} : {}),
+  };
+  return Response.json({candidates:[{finishReason:"STOP",content:{parts},groundingMetadata}]});
+}
+
+function defaultRule(goal,card="H1",patch={}) {
+  const name=cardName(card);
+  return {
+    modeId:"hif",goal,planId:"sense",cardId:card,cardName:name,slot:"helper",minLevel:31,
+    direction:"recommend",position:name+"の推奨節",reason:"SP発生率と体力維持を補える（"+goal+"）",...patch,
+  };
+}
 
 async function setup(t,changes={}) {
   const config={...env,...changes};
@@ -40,58 +94,69 @@ async function setup(t,changes={}) {
   const db={...store,collection:name=>name==="privateMasters" ?
     {doc:()=>({get:async()=>({data:()=>({raw,meta})})})} : store.collection(name)};
 
-  const state={sources:[article,video],searches:0,calls:0,now:Date.now()};
+  let tokenSeq=0;
+  const nextRedirect=()=>redirectUrl("AUZIYQ"+String(++tokenSeq).padStart(16,"0"));
+  const state={
+    calls:0,
+    payloads:[],
+    now:Date.now(),
+    inputTokenLimit:1048576,
+    outputTokenLimit:8192,
+    countTokens:500,
+    responder:null,
+    goals:{
+      qualifier_stable:()=>({
+        chunks:[
+          {uri:nextRedirect(),title:"seesaawiki.jp"},
+          {uri:nextRedirect(),title:"game8.jp"},
+        ],
+        items:[{payload:defaultRule("qualifier_stable","H1"),chunkIndices:[0,1]}],
+        suggestion:sampleSuggestion("学マス H.I.F 選抜 安定"),
+      }),
+      final_high:()=>({
+        chunks:[
+          {uri:nextRedirect(),title:"H.I.F本戦攻略 - gamewith.jp"},
+          {uri:nextRedirect(),title:"note.com"},
+        ],
+        items:[{payload:defaultRule("final_high","H1"),chunkIndices:[0,1]}],
+        suggestion:sampleSuggestion("学マス H.I.F 本戦 高評価"),
+      }),
+    },
+  };
   const tasks=[];
-  state.final=[];
-  state.queries=[];
-  const generate=async(endpoint,options)=>{
-    if (options.method==="GET") return Response.json({name:"models/gemini-test",inputTokenLimit:2000,outputTokenLimit:500});
+  const send=async(endpoint,options)=>{
+    assert.ok(endpoint.includes("generativelanguage.googleapis.com"),"unexpected external host: "+endpoint);
+    if (options.method==="GET")
+      return Response.json({name:"models/gemini-test",inputTokenLimit:state.inputTokenLimit,outputTokenLimit:state.outputTokenLimit});
     if (endpoint.endsWith(":countTokens")) {
       if (state.onCount) await state.onCount();
-      return Response.json({totalTokens:500,promptTokensDetails:videoDetails});
+      return Response.json({totalTokens:state.countTokens});
     }
     state.calls++;
-    if (state.reject) return new Response(null,{status:402});
     const payload=JSON.parse(options.body);
+    state.payloads.push(payload);
+    if (state.reject) return new Response(null,{status:402});
     if (state.unknown) throw Error("connection dropped");
+    if (state.fail) return new Response(null,{status:500});
     const goal=options.body.includes("final_high") ? "final_high" : "qualifier_stable";
-    const source=(goal==="final_high" ? state.final : state.sources).find(s=>options.body.includes(urlOf(s)));
-    const url=urlOf(source);
-    const cardId=source.card ?? "H1";
-    const name=cardName(cardId);
-    const rule={url,goal,cardId,cardName:name,modeId:"hif",planId:"sense",slot:"helper",minLevel:31,
-      reason:"推奨理由 "+url,direction:"recommend",position:source.url ? name+"について":"1:23",
-      attribution:{publisher:source.author ?? url,original:true,date:new Date(state.now-day).toISOString().slice(0,10)},
-      ...source.patch};
-    if (!JSON.stringify(payload).includes("attribution")) throw Error("Missing citation instruction");
-    return Response.json({usageMetadata:{promptTokensDetails:videoDetails},candidates:[{finishReason:"STOP",
-      content:{parts:[{text:JSON.stringify(rule)}]},urlContextMetadata:{urlMetadata:[
-        {retrievedUrl:url,urlRetrievalStatus:"URL_RETRIEVAL_STATUS_SUCCESS"}]}}]});
-  };
-  const send=async(endpoint,options)=>{
-    if (endpoint.includes("generativelanguage")) return generate(endpoint,options);
-    state.searches++;
-    if (state.fail) throw Error("outage");
-    const query=new URL(endpoint).searchParams.get("q");
-    const title=query.includes("本戦") ? "H.I.F 本戦":"H.I.F 選抜";
-    const sources=query.includes("本戦") ? state.final : state.sources;
-    state.queries.push([title,endpoint.includes("brave.com") ? "article":"youtube"]);
-    if (state.onSearch) await state.onSearch();
-    return endpoint.includes("brave.com") ? Response.json({web:{results:sources.filter(s=>s.url)
-      .map(s=>({url:s.url,title:s.title ?? title+s.url,page_age:s.date}))}}) :
-      Response.json({items:sources.filter(s=>s.id).map(s=>({id:{videoId:s.id},snippet:{
-        title:s.title ?? title+s.id,publishedAt:s.date ?? state.published,channelId:s.channel ?? s.id}}))});
+    if (state.onGenerate) {
+      const override=await state.onGenerate(goal,payload);
+      if (override) return override;
+    }
+    if (state.responder) return state.responder(goal,payload);
+    const spec=typeof state.goals[goal]==="function" ? state.goals[goal]() : state.goals[goal];
+    if (!spec) return buildGroundedResponse([],[]);
+    return buildGroundedResponse(spec.items ?? [],spec.chunks ?? [],spec);
   };
   const updates=automaticUpdates(db,config,send,()=>state.now);
-  const dispatch=async task=>{if(state.down) throw Error();tasks.push(task);};
+  const dispatch=async task=>{if (state.down) throw Error();tasks.push(task);};
   const api=createApi(db,{},revision,sha256,dispatch,undefined,(master,repo,queue)=>updates(master,{
     load:repo.load,
-    save:(revision,data)=>{
+    save:(rev,d)=>{
       if (state.conflict?.()) throw new Failure(409);
-      return repo.save(revision,data);
-    }
+      return repo.save(rev,d);
+    },
   },queue));
-  state.published=new Date(state.now-day).toISOString();
   const server=sampleServer(async()=>true,api).listen(0,"127.0.0.1");
   t.after(()=>server.close());
   await once(server,"listening");
@@ -104,24 +169,27 @@ async function setup(t,changes={}) {
     return res.json();
   };
   const start=(requestKey=crypto.randomUUID())=>get("/refresh",{requestKey});
-  return Object.assign(state,{get,api,db,tasks,host,start,run:async(days=0)=>{
-    state.now+=days*day;
+  return Object.assign(state,{get,api,db,tasks,host,start,nextRedirect,run:async()=>{
     await start();
     await api.processTask(tasks.at(-1));
     return get();
   }});
 }
 
-test("only an owner action dispatches, both goals ship together, replays never pay twice",async t=>{
+test("GEMINI_API_KEY only: 2 google_search calls ship both goals, preserve CSP and unmodified search suggestions, and never cache or accumulate URLs",async t=>{
   const s=await setup(t);
-  s.final=[article,video];
   const server=worker(s.api,"queue",async v=>v==="Bearer queue").listen(0,"127.0.0.1");
   t.after(()=>server.close());
   await once(server,"listening");
   const post=(path,task,auth="Bearer queue")=>fetch("http://127.0.0.1:"+server.address().port+path,{
     method:"POST",body:JSON.stringify(task),headers:{authorization:auth,"X-CloudTasks-QueueName":"queue"}});
-  assert.equal((await post("/scheduled",{},"Bearer scheduler")).status,403);
-  assert.equal((await post("/scheduled",{})).status,400);
+
+  // Verify existing CSP header is strictly preserved.
+  const cspRes=await fetch("http://"+s.host+"/api/knowledge/refresh?master="+revision,{headers:{"X-Planner":"knowledge"}});
+  assert.equal(cspRes.headers.get("content-security-policy"),
+    "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
+
+  // Unoperated reads, sync, edition/current produce 0 Gemini calls and 0 budget reservations.
   assert.equal((await s.get()).sources.length,0);
   assert.equal((await s.get("/refresh")).last,undefined);
   assert.equal((await s.get("edition/current")).version,0);
@@ -130,14 +198,14 @@ test("only an owner action dispatches, both goals ship together, replays never p
   const beforeBudget=await s.db.runTransaction(tx=>tx.get(s.db.collection("analysisBudgets").doc("gemini")));
   assert.equal(beforeBudget.get("reservedYen"),undefined);
   assert.equal(s.tasks.length,0);
-  assert.equal(s.searches,0);
   assert.equal(s.calls,0);
+
+  // Concurrent requests coalesce; worker redelivery never pays twice.
   const [a,b]=await Promise.all([s.start("device-one"),s.start("device-two")]);
   assert.equal(a.acceptedId,b.acceptedId);
   assert.equal(s.tasks.length,1);
   const [task]=s.tasks;
   assert.equal((await post("/analysis",task,"Bearer stranger")).status,403);
-  assert.equal(s.searches,0);
   assert.equal(s.calls,0);
   const responses=await Promise.all([post("/analysis",task),post("/analysis",task)]);
   assert.deepEqual(responses.map(r=>r.status),[204,204]);
@@ -145,26 +213,35 @@ test("only an owner action dispatches, both goals ship together, replays never p
   assert.equal((await s.start("device-two")).acceptedId,task.id);
   assert.equal((await s.start("device-one")).acceptedId,task.id);
   assert.equal(s.tasks.length,1);
+
+  // Exactly 2 google_search Gemini calls (1 per goal), priced at realistic cap (20k input + 1k output -> 3 + 2 tool = 5 yen each -> 10 yen total).
+  assert.equal(s.calls,2);
+  assert.deepEqual(s.payloads[0].tools,[{google_search:{}}]);
+  assert.deepEqual(s.payloads[1].tools,[{google_search:{}}]);
   const state=await s.get();
   assert.equal(state.updates.length,0);
   assert.equal(state.automation.runs.length,1);
-  assert.equal(state.automation.runs[0].reservedYen,14);
+  assert.equal(state.automation.runs[0].reservedYen,10);
   assert.equal(state.automation.runs[0].adopted,2);
-  assert.equal(state.automation.runs[0].results.length,4);
-  assert.equal(new Set(s.queries.map(row=>row.join(":"))).size,4);
+  assert.equal(state.automation.runs[0].results.length,2);
+  assert.equal(state.automation.runs[0].searchSuggestions.length,2);
+  assert.equal(state.automation.runs[0].searchSuggestions[0].renderedContent,sampleSuggestion("学マス H.I.F 選抜 安定"));
+  assert.equal(state.automation.runs[0].searchSuggestions[1].renderedContent,sampleSuggestion("学マス H.I.F 本戦 高評価"));
   assert.ok(!JSON.stringify(state).includes("requestKey"));
   assert.ok(!JSON.stringify(state).includes("evidence"));
   assert.ok(!JSON.stringify(state).includes("attempted"));
+  // Lightweight /refresh response omits searchSuggestions and results.
+  const refreshStatus=await s.get("/refresh");
+  assert.equal(refreshStatus.last.searchSuggestions,undefined);
+  assert.equal(refreshStatus.last.results,undefined);
+
+  // Edition passes client validation (including vertexaisearch redirect URLs) and updates planner score for both goals.
   const profile=sample();
   const download=(path,options)=>fetch("http://"+s.host+path,options);
   const edition=await updatedEdition(profile,download);
   assert.ok(validKnowledge(edition));
   assert.equal(edition.rules.length,2);
-  const saved={...profile,knowledgeKey:"cached"};
-  assert.equal(await updatedEdition(saved,download,async()=>edition),undefined);
-  await assert.rejects(updatedEdition(saved,async()=>Response.json({...edition,master:"wrong"})));
-  await assert.rejects(updatedEdition(saved,async()=>new Response(null,{status:503})));
-  assert.equal(saved.knowledgeKey,"cached");
+  assert.ok(edition.rules.every(r=>r.url.startsWith("https://vertexaisearch.cloud.google.com/grounding-api-redirect/")));
   for (const goal of ["qualifier_stable","final_high"]) {
     profile.lastSelection.goal=goal;
     profile.lastSelection.helperId="H1";
@@ -173,359 +250,387 @@ test("only an owner action dispatches, both goals ship together, replays never p
     assert.equal(after.total,before.total+1);
     assert.equal(after.knowledgeVersion,state.version);
   }
-  assert.equal(s.calls,4);
-  assert.equal(s.searches,4);
+
+  // Second run does NOT use any 7-day cache (calls Gemini 2 times fresh), detects unchanged despite rotated redirect tokens,
+  // and retains ONLY the single latest run in Firestore (no URL history accumulation).
+  const firstRunId=state.automation.runs[0].id;
   const again=await s.run();
-  assert.equal(again.version,state.version);
-  assert.equal(again.automation.runs[0].status,"unchanged");
   assert.equal(s.calls,4);
-  assert.equal(s.searches,8);
-  assert.equal((await s.run(7)).version,state.version);
-  assert.equal(s.calls,8);
+  assert.equal(again.version,state.version);
+  assert.equal(again.automation.runs.length,1);
+  assert.notEqual(again.automation.runs[0].id,firstRunId);
+  assert.equal(again.automation.runs[0].status,"unchanged");
+  const storedRuns=await s.db.runTransaction(tx=>tx.get(
+    s.db.collection("knowledge").doc(revision).collection("automaticRuns").orderBy("id","desc")));
+  assert.equal(storedRuns.docs.length,1);
+  assert.equal(storedRuns.docs[0].get("id"),again.automation.runs[0].id);
 });
 
-test("mixed recommendations isolate conflicts, missing citations, stale results and misidentified cards",async t=>{
+test("multi-domain corroboration, conflict isolation, invalid cards, ungrounded claims, and thinking parts",async t=>{
   const s=await setup(t);
-  s.sources=[article,video,{url:"https://other.org/b",card:"H2"},
-    {id:"abcdefghij2",card:"H2",patch:{direction:"caution"}},
-    {url:"https://other.org/c",patch:{cardName:"誤認"}},{id:"abcdefghij3",patch:{position:"不明"}},
-    {id:"abcdefghij4",date:"2020-01-01"},{...video},{url:"https://example.com/a#part"},
-    {url:"https://other.org/d",title:"NIA"}];
+  s.goals.qualifier_stable=()=>({
+    thought:"思考テキスト：日本語で考え中",
+    chunks:[
+      {uri:s.nextRedirect(),title:"seesaawiki.jp"},
+      {uri:s.nextRedirect(),title:"game8.jp"},
+      {uri:s.nextRedirect(),title:"www.example.co.jp"},
+      {uri:s.nextRedirect(),title:"sub.example.co.jp"},
+      {uri:s.nextRedirect(),title:"出典ドメインなし"},
+    ],
+    items:[
+      // Corroborated by 2 independent domains -> adopted
+      {payload:defaultRule("qualifier_stable","H1"),chunkIndices:[0,1]},
+      // Same registrable site (www.example.co.jp & sub.example.co.jp) -> single site rejected
+      {payload:defaultRule("qualifier_stable","H2"),chunkIndices:[2,3]},
+      // Conflicting pair on H3
+      {payload:defaultRule("qualifier_stable","H3",{direction:"recommend"}),chunkIndices:[0,1]},
+      {payload:defaultRule("qualifier_stable","H3",{direction:"caution"}),chunkIndices:[0,1]},
+      // Unknown card name
+      {payload:defaultRule("qualifier_stable","H1",{cardName:"誤認カード"}),chunkIndices:[0,1]},
+      // Ungrounded (no support indices)
+      {payload:defaultRule("qualifier_stable","H2"),chunkIndices:[]},
+      // Redirect chunk with no verifiable domain -> unverified_source
+      {payload:defaultRule("qualifier_stable","H2"),chunkIndices:[4]},
+      // Invalid condition (minLevel > max)
+      {payload:defaultRule("qualifier_stable","H2",{minLevel:999}),chunkIndices:[0,1]},
+      // Goal mismatch
+      {payload:defaultRule("final_high","H2"),chunkIndices:[0,1]},
+      // Punctuation-only reason
+      {payload:defaultRule("qualifier_stable","H2",{reason:"！！！"}),chunkIndices:[0,1]},
+    ],
+    suggestion:sampleSuggestion("H.I.F 選抜"),
+  });
+  s.goals.final_high=()=>({chunks:[],items:[]});
+
   const state=await s.run();
   assert.deepEqual(state.rules.map(r=>r.cardId),["H1"]);
   const reasons=state.automation.runs[0].results.map(r=>r.reason);
-  for (const reason of ["条件または推奨が矛盾","unknown_card","古い情報または日付不明","unverified_source","対象外または転載"])
-    assert.ok(reasons.includes(reason),reason);
-  assert.equal(reasons.filter(r=>r==="重複URL").length,2);
-  assert.equal(s.calls,6);
-  s.sources=[article,video,{url:"https://other.org/b" ,card:"H2"},{id:"abcdefghij5",card:"H2"}];
-  assert.deepEqual((await s.run(2)).rules.map(r=>r.cardId),["H1","H2"]);
-});
-
-test("same author, channel or copied reasoning cannot corroborate, a later independent source can",async t=>{
-  const s=await setup(t);
-  s.sources=[{...article,author:"Alice"},{...video,author:"ＡＬＩＣＥ"}];
-  assert.equal((await s.run()).version,0);
-  s.sources.push({url:"https://other.org/b"});
-  assert.equal((await s.run(2)).rules.length,1);
-  assert.equal(s.calls,3);
-  for (const sources of [[video,{id:"abcdefghij2",channel:video.id}],
-    [article,{...video,patch:{reason:"推奨理由 "+article.url}}],[article,{...video,patch:{minLevel:30}}]]) {
-    const other=await setup(t);
-    other.sources=sources;
-    assert.equal((await other.run()).version,0);
+  for (const expected of ["採用・複数サイトの出典が一致","独立した出典が不足","条件または推奨が矛盾",
+    "unknown_card","unverified_source","invalid_input","goal_mismatch"]) {
+    assert.ok(reasons.includes(expected),"missing reason: "+expected+" in "+JSON.stringify(reasons));
   }
 });
 
-test("no results, search outage and exhausted shared budget preserve the current edition",async t=>{
-  const s=await setup(t,{AI_BUDGET_YEN:"19"});
-  const {version}=await s.run();
-  s.sources=[];
-  assert.equal((await s.run(2)).automation.runs[0].status,"empty");
-  s.fail=true;
-  const outage=await s.run(2);
-  assert.equal(outage.automation.runs[0].status,"failed");
-  assert.equal(outage.automation.runs[0].reservedYen,1);
-  s.fail=false;
-  s.sources=[article,video];
-  const state=await s.run(4);
-  assert.equal(state.automation.runs[0].reason,"budget_exceeded");
-  assert.equal(s.calls,2);
-  assert.equal(state.version,version);
+test("separate items for the same claim across two independent sites corroborate, while cross-goal single sites do not",async t=>{
+  const s=await setup(t);
+  s.goals.qualifier_stable=()=>({
+    chunks:[
+      {uri:s.nextRedirect(),title:"seesaawiki.jp"},
+      {uri:s.nextRedirect(),title:"gamewith.jp"},
+    ],
+    items:[
+      {payload:defaultRule("qualifier_stable","H1"),chunkIndices:[0]},
+      {payload:defaultRule("qualifier_stable","H1"),chunkIndices:[1]},
+    ],
+    suggestion:sampleSuggestion("H.I.F 選抜"),
+  });
+  s.goals.final_high=()=>({
+    chunks:[{uri:s.nextRedirect(),title:"note.com"}],
+    items:[{payload:defaultRule("final_high","H1"),chunkIndices:[0]}],
+    suggestion:sampleSuggestion("H.I.F 本戦"),
+  });
+  const state=await s.run();
+  assert.equal(state.rules.length,1);
+  assert.equal(state.rules[0].goal,"qualifier_stable");
+  assert.equal(state.automation.runs[0].results.find(r=>r.goal==="final_high").reason,"独立した出典が不足");
+});
+
+test("missing or malicious search suggestions reject the run without publishing partial results",async t=>{
+  // Missing searchEntryPoint when groundingChunks are present
+  const missing=await setup(t);
+  missing.goals.final_high=()=>({
+    chunks:[
+      {uri:missing.nextRedirect(),title:"seesaawiki.jp"},
+      {uri:missing.nextRedirect(),title:"game8.jp"},
+    ],
+    items:[{payload:defaultRule("final_high","H1"),chunkIndices:[0,1]}],
+    suggestion:undefined,
+  });
+  const resMissing=await missing.run();
+  assert.equal(resMissing.version,0);
+  assert.equal(resMissing.automation.runs[0].status,"failed");
+  assert.equal(resMissing.automation.runs[0].reason,"missing_search_suggestions");
+  assert.equal(resMissing.automation.runs[0].results[0].reason,"更新中断のため見送り");
+
+  // Malicious XSS payloads in renderedContent
+  for (const xss of [
+    '<script>alert(1)</script><a href="https://www.google.com/search?q=hif">q</a>',
+    '<div onclick="alert(1)"><a href="https://www.google.com/search?q=hif">q</a></div>',
+    '<a href="javascript:alert(1)">q</a>',
+    '<iframe src="https://evil.example"></iframe><a href="https://www.google.com/search?q=hif">q</a>',
+    '<style>@import url(https://evil.example/a.css);</style><a href="https://www.google.com/search?q=hif">q</a>',
+    '<div>no anchor link</div>',
+  ]) {
+    const bad=await setup(t);
+    bad.goals.qualifier_stable=()=>({
+      chunks:[
+        {uri:bad.nextRedirect(),title:"seesaawiki.jp"},
+        {uri:bad.nextRedirect(),title:"game8.jp"},
+      ],
+      items:[{payload:defaultRule("qualifier_stable","H1"),chunkIndices:[0,1]}],
+      suggestion:xss,
+    });
+    const res=await bad.run();
+    assert.equal(res.version,0);
+    assert.equal(res.automation.runs[0].status,"failed");
+    assert.equal(res.automation.runs[0].reason,"invalid_search_suggestions");
+    assert.equal(res.automation.runs[0].searchSuggestions,undefined);
+  }
+});
+
+test("empty results, API outage, budget exhaustion, and disabled configs preserve the current edition",async t=>{
+  // 5 yen per call * 2 goals = 10 yen per run. Budget = 15 allows 1 full run (10 yen), leaving 5 yen (< 2 calls).
+  const s=await setup(t,{AI_BUDGET_YEN:"15"});
+  const first=await s.run();
+  assert.equal(first.version,2);
   assert.match((await s.get("/refresh")).disabled,/予算/);
   await s.get("/refresh",{requestKey:"no-budget"},422);
-  assert.equal(s.searches,13);
-  for (const patch of [{AI_ENABLED:"0"},{AUTO_ENABLED:"0"},{AUTO_RIGHTS_CONFIRMED:""},{AI_BUDGET_YEN:"0"},{AUTO_SEARCH_YEN:"0"},{AUTO_MASTER_VERSION:"b".repeat(40)},{AI_INPUT_YEN_PER_MILLION:""},{AI_ALLOWED_HOSTS:" , "}]) {
+  assert.equal(s.calls,2);
+
+  // Empty search results preserve current edition
+  const emptyRun=await setup(t);
+  emptyRun.goals.qualifier_stable=()=>({chunks:[],items:[]});
+  emptyRun.goals.final_high=()=>({chunks:[],items:[]});
+  const emptyState=await emptyRun.run();
+  assert.equal(emptyState.version,0);
+  assert.equal(emptyState.automation.runs[0].status,"empty");
+
+  // Goal 1 succeeds, Goal 2 hits API 500 -> discards partial results and preserves current edition
+  const outage=await setup(t);
+  const base=await outage.run();
+  assert.equal(base.version,2);
+  outage.goals.qualifier_stable=()=>({
+    chunks:[{uri:outage.nextRedirect(),title:"seesaawiki.jp"},{uri:outage.nextRedirect(),title:"game8.jp"}],
+    items:[{payload:defaultRule("qualifier_stable","H2"),chunkIndices:[0,1]}],
+    suggestion:sampleSuggestion("H.I.F 選抜"),
+  });
+  outage.onGenerate=async goal=>{ if (goal==="final_high") return new Response(null,{status:500}); };
+  const failed=await outage.run();
+  assert.equal(failed.version,base.version);
+  assert.equal(failed.automation.runs[0].status,"failed");
+  assert.equal(failed.automation.runs[0].reason,"billing_unknown");
+  assert.equal(failed.automation.runs[0].results[0].reason,"更新中断のため見送り");
+
+  // Missing or invalid config values disable refresh without calling Gemini (AI_ALLOWED_HOSTS is NOT required!)
+  for (const patch of [
+    {AI_ENABLED:"0"},{AUTO_ENABLED:"0"},{AUTO_RIGHTS_CONFIRMED:""},{AI_BUDGET_YEN:"0"},
+    {AUTO_MASTER_VERSION:"b".repeat(40)},{AI_INPUT_YEN_PER_MILLION:""},
+    {AUTO_MAX_INPUT_TOKENS:"0"},{AUTO_MAX_OUTPUT_TOKENS:"0"},{AUTO_GROUNDING_YEN:"-1"},
+  ]) {
     const disabled=await setup(t,patch);
-    assert.ok((await disabled.get("/refresh")).disabled);
+    assert.ok((await disabled.get("/refresh")).disabled,JSON.stringify(patch));
     await disabled.get("/refresh",{requestKey:"disabled"},422);
     assert.equal(disabled.tasks.length,0);
-    assert.equal(disabled.searches,0);
+    assert.equal(disabled.calls,0);
   }
+
+  // Worker missing GEMINI_API_KEY fails cleanly with 0 calls and 0 yen reserved.
+  const noKey=await setup(t,{GEMINI_API_KEY:""});
+  const noKeyRes=await noKey.run();
+  assert.match(noKeyRes.automation.runs[0].reason,/設定/);
+  assert.equal(noKey.calls,0);
+  assert.equal(noKeyRes.automation.runs[0].reservedYen,0);
 });
 
-test("restore quarantines the withdrawn claim, and manual changes win",async t=>{
+test("restore quarantines withdrawn claims, manual edits win, and manual URL override only blocks that URL for that goal",async t=>{
   const s=await setup(t);
+  s.goals.final_high=()=>({chunks:[],items:[]});
   const active=await s.run();
+  assert.equal(active.rules.length,1);
   const restored=await s.get("/restore",{base:active.version,edition:active.previous[0].id});
-  const next=await s.run(2);
-  assert.equal(next.rules.length,0);
-  assert.equal(next.automation.runs[0].results[0].reason,"復帰・解除済み");
-  s.sources=[{...article,card:"H2"},{...video,card:"H2"}];
-  const adopted=await s.run(8);
+  const afterRestore=await s.run();
+  assert.equal(afterRestore.rules.length,0);
+  assert.equal(afterRestore.automation.runs[0].results[0].reason,"復帰・解除済み");
+
+  // Adopt H2, then manually edit H2 -> manual edit takes precedence over future grounding runs.
+  s.goals.qualifier_stable=()=>({
+    chunks:[{uri:s.nextRedirect(),title:"seesaawiki.jp"},{uri:s.nextRedirect(),title:"game8.jp"}],
+    items:[{payload:defaultRule("qualifier_stable","H2"),chunkIndices:[0,1]}],
+    suggestion:sampleSuggestion("H.I.F 選抜"),
+  });
+  const adopted=await s.run();
   assert.equal(adopted.rules[0].cardId,"H2");
   const {sourceId,status,checkedAt,...rule}=adopted.rules[0];
-  const draft=await s.get("",{requestKey:"manual-39",rule:{...rule,url:"https://example.com/manual",minLevel:35}});
+  const draft=await s.get("",{requestKey:"manual-44",rule:{...rule,url:"https://example.com/manual",minLevel:35}});
   const edited=await s.get("/"+draft.id+"/approve",{base:adopted.version});
-  assert.equal(edited.rules.length,1);
-  const retained=await s.run(2);
+  assert.equal(edited.rules[0].minLevel,35);
+  const retained=await s.run();
   assert.equal(retained.version,edited.version);
   assert.equal(retained.rules[0].minLevel,35);
   assert.equal(retained.automation.runs[0].results[0].reason,"手動修正を優先");
+
+  // Manual URL override on a specific direct URL suppresses only that URL for the same goal.
+  const u=await setup(t);
+  u.goals.final_high=()=>({chunks:[],items:[]});
+  const manualUrl="https://example.com/a";
+  const mDraft=await u.get("",{requestKey:"manual-url-override",rule:{
+    url:manualUrl,title:"手動",position:"第1章",modeId:"hif",goal:"qualifier_stable",planId:"sense",
+    slot:"helper",cardId:"H2",minLevel:40,direction:"recommend",reason:"手動修正"}});
+  await u.get("/"+mDraft.id+"/approve",{base:0});
+  u.goals.qualifier_stable=()=>({
+    chunks:[{uri:manualUrl,title:"example.com"},{uri:"https://other.org/b",title:"other.org"}],
+    items:[{payload:defaultRule("qualifier_stable","H1"),chunkIndices:[0,1]}],
+    suggestion:sampleSuggestion("H.I.F 選抜"),
+  });
+  // manualUrl is excluded so only other.org remains -> insufficient independent sources for H1
+  assert.deepEqual((await u.run()).rules.map(r=>r.cardId),["H2"]);
+  // Adding a third independent domain lets H1 adopt while keeping manual H2 on manualUrl
+  u.goals.qualifier_stable=()=>({
+    chunks:[
+      {uri:manualUrl,title:"example.com"},
+      {uri:"https://other.org/b",title:"other.org"},
+      {uri:u.nextRedirect(),title:"game8.jp"},
+    ],
+    items:[{payload:defaultRule("qualifier_stable","H1"),chunkIndices:[0,1,2]}],
+    suggestion:sampleSuggestion("H.I.F 選抜"),
+  });
+  const both=await u.run();
+  assert.deepEqual(both.rules.map(r=>r.cardId).sort(),["H1","H2"]);
+  assert.equal(both.rules.find(r=>r.cardId==="H2").sourceId,manualUrl);
+  assert.notEqual(both.rules.find(r=>r.cardId==="H1").sourceId,manualUrl);
 });
 
-async function restoreDuring(t,stage) {
+test("restore during countTokens stops before reservation, and owner approval during analysis wins",async t=>{
   const s=await setup(t);
+  s.goals.final_high=()=>({chunks:[],items:[]});
   const first=await s.run();
-  s.sources=[{...article,card:"H2"},{...video,card:"H2"}];
-  s[stage]=()=>s.get("/restore",{base:first.version,edition:first.previous[0].id});
-  const state=await s.run(8);
-  assert.equal(state.rules.length,0);
-  assert.equal(state.automation.runs[0].status,"stopped");
-  assert.equal(s.calls,2);
-  return s;
-}
-
-test("restore during discovery suppresses later calls and publication",async t=>{
-  assert.equal((await restoreDuring(t,"onSearch")).searches,5);
-});
-
-test("unexamined sources advance past six repeated failures",async t=>{
-  const s=await setup(t);
-  s.sources=[...Array.from({length:6},(_,i)=>({url:"https://example.com/bad"+i,patch:{cardName:"誤認"}})),
-    article,{url:"https://other.org/review"}];
-  assert.equal((await s.run()).version,0);
-  assert.equal(s.calls,6);
-  const state=await s.run(2);
-  assert.equal(s.calls,12);
-  assert.equal(state.rules.length,1);
-});
-
-test("an older article date expires even when the search index date is recent",async t=>{
-  const s=await setup(t);
-  const old=new Date(s.now-89*day).toISOString().slice(0,10);
-  s.sources=[{...article,date:s.published,patch:{attribution:{original:true,publisher:"author",date:old}}}];
-  assert.equal((await s.run()).version,0);
-  s.sources.push(video);
-  assert.equal((await s.run(2)).version,0);
-  assert.equal(s.calls,3);
-});
-
-test("restore during token counting prevents a paid generation reservation",async t=>{
-  const s=await restoreDuring(t,"onCount");
-  assert.equal((await s.get()).automation.runs[0].reservedYen,4);
-});
-
-test("generation conflicts retry only database writes",async t=>{
-  const s=await setup(t);
-  let writes=0;
-  s.conflict=()=>++writes%2;
-  const state=await s.run();
-  assert.equal(writes,8);
-  assert.equal(s.searches,4);
-  assert.equal(s.calls,2);
-  assert.equal(state.automation.runs[0].reservedYen,9);
-  assert.equal(state.rules.length,1);
-});
-
-test("changed citations are rechecked and cannot immediately reappear after rollback",async t=>{
-  const s=await setup(t);
-  const first=await s.run();
-  const title="H.I.F 選抜 改訂";
-  s.sources=[{...article,title,patch:{position:cardName("H1")+"の別の節"}},video];
-  const second=await s.run(2);
-  assert.equal(s.calls,3);
-  assert.notEqual(second.version,first.version);
-  const restored=await s.get("/restore",{base:second.version,edition:first.version});
-  assert.equal((await s.run(2)).version,restored.version);
-});
-
-test("payment rejection stops the batch and the next run recovers without approval",async t=>{
-  const s=await setup(t);
-  s.reject=true;
-  const failed=await s.run();
-  assert.equal(s.calls,1);
-  assert.equal(failed.version,0);
-  assert.equal(failed.automation.runs[0].reservedYen,4);
-  assert.equal(failed.automation.runs[0].results[0].reason,"payment_required");
-  s.reject=false;
-  const recovered=await s.run(2);
-  assert.equal(recovered.rules.length,1);
-  assert.equal(recovered.updates.length,0);
-});
-
-test("mid-run failure caches verified evidence and advances past a timing-out source",async t=>{
-  const s=await setup(t);
-  let failSecond=true;
+  s.goals.qualifier_stable=()=>({
+    chunks:[{uri:s.nextRedirect(),title:"seesaawiki.jp"},{uri:s.nextRedirect(),title:"game8.jp"}],
+    items:[{payload:defaultRule("qualifier_stable","H2"),chunkIndices:[0,1]}],
+    suggestion:sampleSuggestion("H.I.F 選抜"),
+  });
+  let restored=false;
   s.onCount=async()=>{
-    if (failSecond && s.calls===1) {
-      failSecond=false;
-      throw new DOMException("timeout","TimeoutError");
+    if (!restored) {
+      restored=true;
+      await s.get("/restore",{base:first.version,edition:first.previous[0].id});
     }
   };
-  const failed=await s.run();
-  assert.equal(failed.automation.runs[0].status,"failed");
-  assert.equal(s.calls,1);
-  // Next run reuses the already-verified article without paying for it again.
-  const recovered=await s.run(2);
-  assert.equal(recovered.rules.length,1);
+  const stopped=await s.run();
+  assert.equal(stopped.rules.length,0);
+  assert.equal(stopped.automation.runs[0].status,"stopped");
+  assert.equal(stopped.automation.runs[0].reservedYen,0);
   assert.equal(s.calls,2);
 
-  // A permanently timing-out source at the head must not starve unseen sources.
-  const starved=await setup(t);
-  const badUrl="https://example.com/slow";
-  let seenCount=0;
-  starved.sources=[{url:badUrl},article,video];
-  starved.onCount=async()=>{
-    if (seenCount++===0) throw new DOMException("timeout","TimeoutError");
-  };
-  assert.equal((await starved.run()).automation.runs[0].status,"failed");
-  // On the next run, unseen article and video are processed before retrying badUrl.
-  const next=await starved.run(2);
-  assert.equal(next.rules.length,1);
-});
-
-test("priority-tier alternation interleaves articles and videos despite earlier recheck articles",async t=>{
-  const s=await setup(t);
-  const oldArticles=Array.from({length:5},(_,i)=>({url:"https://example.com/old"+i,patch:{cardName:"誤認"}}));
-  s.sources=oldArticles;
-  await s.run();
-  assert.equal(s.calls,5);
-  // Now 5 old articles are rechecks, plus 3 unseen articles and 6 unseen videos.
-  const unseenArticles=[{url:"https://example.com/new0",card:"H1"},
-    {url:"https://example.com/new1",card:"H2"},{url:"https://example.com/new2",card:"H2"}];
-  const unseenVideos=Array.from({length:6},(_,i)=>({id:"vid0000000"+i,card:i===0 ? "H1":"H2"}));
-  s.sources=[...oldArticles,...unseenArticles,...unseenVideos];
-  const state=await s.run(2);
-  assert.equal(s.calls,11);
-  // Unseen tier alternates article/video so both new0 and vid00000000 are examined and corroborate H1.
-  assert.ok(state.rules.some(r=>r.cardId==="H1"));
-});
-
-test("manual override on a URL only suppresses that URL for the same goal and preserves independent sources",async t=>{
-  const s=await setup(t);
-  // Manually approve article URL for H2 on the current goal.
-  const initialGoal="qualifier_stable";
-  const draft=await s.get("",{requestKey:"manual-url-override",rule:{
-    url:article.url,title:"手動",position:"第1章",modeId:"hif",goal:initialGoal,planId:"sense",
-    slot:"helper",cardId:"H2",minLevel:40,direction:"recommend",reason:"手動修正"}});
-  await s.get("/"+draft.id+"/approve",{base:0});
-  // article + video alone cannot adopt H1 because article URL is manually overridden for this goal.
-  s.sources=[article,video];
-  assert.equal((await s.run()).rules.map(r=>r.cardId).join(","),"H2");
-  // Adding a second independent source (other.org) allows H1 to be adopted while keeping manual H2 on article.url,
-  // even if the overridden URL's ignored extraction has a conflicting condition or direction for H1.
-  s.sources=[{...article,patch:{direction:"caution"}},{url:"https://other.org/independent"},video];
-  const adopted=await s.run(2);
-  assert.deepEqual(adopted.rules.map(r=>r.cardId).sort(),["H1","H2"]);
-  assert.equal(adopted.rules.find(r=>r.cardId==="H2").sourceId,article.url);
-  assert.notEqual(adopted.rules.find(r=>r.cardId==="H1").sourceId,article.url);
-  assert.equal(adopted.automation.runs[0].results.find(r=>r.url===article.url).reason,"手動修正を優先");
-});
-
-test("placeholder publisher and punctuation-only reason are rejected",async t=>{
-  const s=await setup(t);
-  s.sources=[{...article,author:"著者不明"},{...video,patch:{reason:"！！！"}}];
-  const rejected=await s.run();
-  assert.equal(rejected.version,0);
-  assert.ok(rejected.automation.runs[0].results.every(r=>r.reason==="unverified_source"));
-
-});
-
-test("unconfirmed credentials, lost tasks and indeterminate charges never start a replacement job",async t=>{
-  const disabled=await setup(t,{BRAVE_SEARCH_API_KEY:""});
-  const failed=await disabled.run();
-  assert.match(failed.automation.runs[0].reason,/設定/);
-  assert.equal(disabled.searches,0);
-  assert.equal(failed.automation.runs[0].reservedYen,0);
-
-  const s=await setup(t);
-  s.down=true;
-  assert.equal((await s.start()).last.status,"failed");
-  s.down=false;
-  const queued=await s.start();
-  s.now+=21*60000;
-  assert.equal((await s.get("/refresh")).last.status,"interrupted");
-  await s.api.processTask(s.tasks[0]);
-  assert.equal(s.searches,0);
-  s.unknown=true;
-  const state=await s.run();
-  assert.notEqual(state.automation.runs[0].id,queued.last.id);
-  assert.equal(state.automation.runs[0].reason,"billing_unknown");
-  await s.api.processTask(s.tasks.at(-1));
-  assert.equal(s.calls,1);
-  assert.equal(state.version,0);
-});
-
-test("the six extractions balance goals and media, and one source per goal cannot corroborate",async t=>{
-  const s=await setup(t);
-  s.sources=[article];
-  s.final=[video];
-  const first=await s.run();
-  assert.equal(first.version,0);
-  assert.equal(first.automation.runs[0].status,"skipped");
-  s.sources=s.final=Array.from({length:10},(_,i)=>[{url:"https://example.com/item"+i},{id:"1234567890"+i}]).flat();
-  const next=await s.run();
-  const results=next.automation.runs[0].results;
-  assert.equal(results.length,40);
-  const examined=results.filter(r=>r.reason!=="件数上限");
-  assert.equal(examined.length,6);
-  assert.equal(examined.filter(r=>r.goal==="final_high").length,3);
-  assert.equal(examined.filter(r=>r.kind==="youtube").length,3);
-  assert.equal(s.calls,8);
-});
-
-test("legacy paused history needs no resume, and receipts survive report pruning",async t=>{
-  const s=await setup(t);
-  const ref=s.db.collection("knowledge").doc(revision);
-  await s.db.runTransaction(async tx=>{
-    tx.set(ref,{automation:{paused:true,epoch:4,blocked:[]}});
-    tx.set(ref.collection("automaticRuns").doc("123"),{id:123,epoch:3,goal:"final_high",status:"running",results:[]});
-  });
-  const first=await s.start("first-click");
-  await s.api.processTask(s.tasks[0]);
-  assert.equal((await s.get()).rules.length,1);
-  const removed=await s.get("/remove",{base:(await s.get()).version,sourceId:article.url});
-  for (let i=0;i<15;i++) assert.equal((await s.run()).version,removed.version);
-  assert.equal((await s.get()).automation.runs.length,14);
-  assert.equal((await s.start("first-click")).acceptedId,first.acceptedId);
-  assert.equal(s.tasks.length,16);
-  assert.equal(s.calls,2);
-});
-
-test("owner approval during analysis wins over automatic publishing",async t=>{
-  const s=await setup(t);
-  const draft=await s.get("",{requestKey:"manual-in-flight",rule:{
+  // Owner approval during analysis wins over automatic publication.
+  const m=await setup(t);
+  m.goals.final_high=()=>({chunks:[],items:[]});
+  const draft=await m.get("",{requestKey:"manual-in-flight",rule:{
     url:"https://example.com/manual",title:"手動",position:"節",modeId:"hif",goal:"qualifier_stable",planId:"sense",
     slot:"helper",cardId:"H1",minLevel:40,direction:"caution",reason:"手動修正"}});
-  s.onCount=async()=>{
-    if (s.calls===1) await s.get("/"+draft.id+"/approve",{base:0});
+  let approved=false;
+  m.onCount=async()=>{
+    if (!approved) {
+      approved=true;
+      await m.get("/"+draft.id+"/approve",{base:0});
+    }
   };
-  const state=await s.run();
+  const state=await m.run();
   assert.equal(state.rules.length,1);
   assert.equal(state.rules[0].minLevel,40);
   assert.equal(state.automation.runs[0].status,"skipped");
-  assert.ok(state.automation.runs[0].results.every(r=>r.reason==="手動修正を優先"));
+  assert.equal(state.automation.runs[0].results[0].reason,"手動修正を優先");
 });
 
-test("a late budget failure discards even a fully corroborated first goal",async t=>{
-  const s=await setup(t,{AI_BUDGET_YEN:"9"});
-  s.sources.push({url:"https://other.org/extra"});
-  const state=await s.run();
-  assert.equal(s.calls,2);
-  assert.equal(state.version,0);
-  assert.equal(state.automation.runs[0].reason,"budget_exceeded");
-  assert.equal(state.automation.runs[0].reservedYen,9);
+test("payment rejection, billing_unknown, dispatch failure, timeout, DB conflict, and receipts surviving run replacement",async t=>{
+  // HTTP 402 releases reservation and next run recovers
+  const p=await setup(t);
+  p.reject=true;
+  const rejected=await p.run();
+  assert.equal(p.calls,1);
+  assert.equal(rejected.version,0);
+  assert.equal(rejected.automation.runs[0].reservedYen,0);
+  assert.equal(rejected.automation.runs[0].reason,"payment_required");
+  p.reject=false;
+  const recovered=await p.run();
+  assert.equal(recovered.rules.length,2);
+
+  // Dispatch outage, 20-min timeout, billing_unknown never replays
+  const d=await setup(t);
+  d.down=true;
+  assert.equal((await d.start()).last.status,"failed");
+  d.down=false;
+  const queued=await d.start();
+  d.now+=21*60000;
+  assert.equal((await d.get("/refresh")).last.status,"interrupted");
+  await d.api.processTask(d.tasks[0]);
+  assert.equal(d.calls,0);
+  d.unknown=true;
+  const unknown=await d.run();
+  assert.notEqual(unknown.automation.runs[0].id,queued.last.id);
+  assert.equal(unknown.automation.runs[0].reason,"billing_unknown");
+  await d.api.processTask(d.tasks.at(-1));
+  assert.equal(d.calls,1);
+  assert.equal(unknown.version,0);
+
+  // Generation conflicts retry only DB writes, not Gemini calls
+  const c=await setup(t);
+  let writes=0;
+  c.conflict=()=>++writes%2;
+  const conflicted=await c.run();
+  assert.equal(c.calls,2);
+  assert.equal(conflicted.rules.length,2);
+
+  // Receipts survive single-run replacement and legacy paused runs need no resume
+  const r=await setup(t);
+  const ref=r.db.collection("knowledge").doc(revision);
+  await r.db.runTransaction(async tx=>{
+    tx.set(ref,{automation:{paused:true,epoch:4,blocked:[]}});
+    tx.set(ref.collection("automaticRuns").doc("123"),{id:123,epoch:3,goal:"final_high",status:"running",results:[]});
+  });
+  const first=await r.start("first-click");
+  await r.api.processTask(r.tasks[0]);
+  assert.equal((await r.get()).rules.length,2);
+  for (let i=0;i<3;i++) await r.run();
+  assert.equal((await r.get()).automation.runs.length,1);
+  assert.equal((await r.start("first-click")).acceptedId,first.acceptedId);
+  assert.equal(r.tasks.length,4);
 });
 
-test("manual batch run only analyzes registered URLs and shares cumulative budget with refresh",async t=>{
-  const config={...env,AI_BUDGET_YEN:"6"};
+test("changed citation publishes a new edition and cannot immediately reappear after rollback",async t=>{
+  const s=await setup(t);
+  s.goals.final_high=()=>({chunks:[],items:[]});
+  const first=await s.run();
+  s.goals.qualifier_stable=()=>({
+    chunks:[{uri:s.nextRedirect(),title:"seesaawiki.jp"},{uri:s.nextRedirect(),title:"game8.jp"}],
+    items:[{payload:defaultRule("qualifier_stable","H1",{position:cardName("H1")+"の別の節"}),chunkIndices:[0,1]}],
+    suggestion:sampleSuggestion("H.I.F 選抜 改訂"),
+  });
+  const second=await s.run();
+  assert.notEqual(second.version,first.version);
+  const restored=await s.get("/restore",{base:second.version,edition:first.version});
+  assert.equal((await s.run()).version,restored.version);
+});
+
+test("manual batch run analyzes registered URLs with URL Context and shares cumulative budget with grounding refresh",async t=>{
+  const config={
+    ...env,
+    AI_BUDGET_YEN:"12",
+    AI_MAX_INPUT_TOKENS:"2000",
+    AI_INPUT_YEN_PER_MILLION:"1000",
+    AI_OUTPUT_YEN_PER_MILLION:"2000",
+    AI_MAX_OUTPUT_TOKENS:"500",
+    AI_TOOL_YEN:"0",
+    AUTO_MAX_INPUT_TOKENS:"2000",
+    AUTO_GROUNDING_YEN:"2",
+    AI_ALLOWED_HOSTS:"example.com,www.youtube.com",
+  };
   const store=knowledgeStore();
   const db={...store,collection:name=>name==="privateMasters" ?
     {doc:()=>({get:async()=>({data:()=>({raw,meta})})})} : store.collection(name)};
-  let searches=0, calls=0;
+  const articleUrl="https://example.com/a";
+  let calls=0;
   const tasks=[];
   const send=async(endpoint,options)=>{
-    if (!endpoint.includes("generativelanguage")) { searches++; throw Error("unexpected search"); }
     if (options.method==="GET") return Response.json({name:"models/gemini-test",inputTokenLimit:2000,outputTokenLimit:500});
-    if (endpoint.endsWith(":countTokens")) return Response.json({totalTokens:500,promptTokensDetails:videoDetails});
+    if (endpoint.endsWith(":countTokens")) return Response.json({totalTokens:500});
     calls++;
     const name=cardName("H1");
-    const rule={url:article.url,goal:"qualifier_stable",cardId:"H1",cardName:name,modeId:"hif",planId:"sense",
+    const rule={url:articleUrl,goal:"qualifier_stable",cardId:"H1",cardName:name,modeId:"hif",planId:"sense",
       slot:"helper",minLevel:31,reason:"手動登録記事の根拠",direction:"recommend",position:name+"の節"};
-    return Response.json({usageMetadata:{promptTokensDetails:videoDetails},candidates:[{finishReason:"STOP",
+    return Response.json({candidates:[{finishReason:"STOP",
       content:{parts:[{text:JSON.stringify(rule)}]},urlContextMetadata:{urlMetadata:[
-        {retrievedUrl:article.url,urlRetrievalStatus:"URL_RETRIEVAL_STATUS_SUCCESS"}]}}]});
+        {retrievedUrl:articleUrl,urlRetrievalStatus:"URL_RETRIEVAL_STATUS_SUCCESS"}]}}]});
   };
   const account=ledger(db);
   const extractor=gemini(config,account,send);
@@ -542,20 +647,19 @@ test("manual batch run only analyzes registered URLs and shares cumulative budge
     assert.ok(status ? res.status===status : res.ok,route+" "+res.status);
     return res.json();
   };
-  const added=await call("/sources",{title:"登録記事",url:article.url,goal:"qualifier_stable"},201);
+  const added=await call("/sources",{title:"登録記事",url:articleUrl,goal:"qualifier_stable"},201);
   await call("/runs",{requestKey:"manual-run-1",sourceIds:[added.sources[0].id]},202);
   assert.equal(tasks.length,1);
   await api.processTask(tasks[0]);
   const afterManual=await call();
-  assert.equal(searches,0);
   assert.equal(calls,1);
   assert.equal(afterManual.version,0);
   assert.equal(afterManual.updates.length,1);
   assert.equal(afterManual.updates[0].status,"pending");
-  // Manual run reserved 3 yen out of 6 yen, leaving 3 yen which is under 4 searches (4 yen).
+  // Manual run reserved 3 yen out of 12 yen -> 9 yen remaining, which is under 2 grounding calls (5 yen * 2 = 10 yen).
   const status=await call("/refresh");
   assert.match(status.disabled,/予算/);
   await call("/refresh",{requestKey:"after-manual"},422);
   assert.equal(tasks.length,1);
-  assert.equal(searches,0);
+  assert.equal(calls,1);
 });

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { idols, cards, cardFor, goals, idolFor, plans, version, type Goal } from "./catalog.ts";
 import { validKnowledge, type Knowledge, type Rule } from "./knowledge.ts";
+import { validSearchSuggestion } from "./groundingSuggestion.ts";
 import { inProgress, type RefreshRun, type RefreshState } from "./knowledgeRefresh.ts";
 import type { Selection } from "./profile.ts";
 
@@ -34,7 +35,8 @@ type OtherMaster = { revision: string; editionVersion: number; ruleCount: number
 type State = Knowledge & {
   automation?: { runs:(RefreshRun & {
     goal?:Goal; reservedYen:number;
-    results:{goal?:Goal; url?:string; position?:string; reason:string}[];
+    searchSuggestions?:{goal:Goal; renderedContent:string}[];
+    results:{goal?:Goal; url?:string; domain?:string; domains?:string[]; title?:string; position?:string; reason:string}[];
   })[] };
   previous: { id: number; created_at: string }[];
   updates: Draft[];
@@ -61,6 +63,7 @@ const runStatusLabel: Record<RunItem["status"], string> = {
 const errorKindLabel: Record<string, string> = {
   stopped:"停止中", unverified_source:"出典を確認できません", timeout: "タイムアウト", rate_limit: "利用上限", fetch_error: "取得失敗",
   payment_required: "Gemini API 前払い残高不足（HTTP 402）",
+  missing_search_suggestions: "検索サジェストが取得できません", invalid_search_suggestions: "検索サジェストが不正です",
   invalid_input: "形式不備", unknown_card: "不明カード", ai_disabled: "AI無効",
   billing_unknown: "課金結果不明", budget_exceeded:"予算超過", estimate_unknown:"費用見積不能",
   configuration_changed:"解析設定変更", url_mismatch:"URL不一致", goal_mismatch:"目標不一致",
@@ -131,6 +134,8 @@ export function KnowledgePanel({ current, selection, apply, refreshState, startR
   const activePartner = partnerCandidates.find(c => c.id === partnerId);
 
   const automation = data?.automation;
+  const latestRun = automation?.runs[0];
+  const suggestions = (latestRun?.searchSuggestions ?? []).filter(s => validSearchSuggestion(s.renderedContent));
   const last=refreshState?.last;
   const running=inProgress(last);
   const sources = data?.sources ?? [];
@@ -205,21 +210,33 @@ export function KnowledgePanel({ current, selection, apply, refreshState, startR
         <button className="primary" disabled={!refreshState.master || !!refreshState.disabled || running ||
           refreshState.checking || refreshState.sending || refreshState.saving || !!refreshState.warning} onClick={startRefresh}>攻略情報を更新</button>
       </div>
-      <p>公開記事と動画を検索し、複数の出典で確認できた情報を次の編成に反映します。</p>
+      <p>Google 検索グラウンディングで選抜安定・本戦高評価の攻略情報を調べ、独立した複数サイトで確認できた情報を次の編成に反映します。</p>
       <p role="status">{refreshState.sending ? "受付中…" : refreshState.warning ? refreshState.warning :
         refreshState.saving ? "配信版を端末で確認中…" :
         !refreshState.master ? "更新状況を確認中…" : !last ? "まだ更新していません。" :
         last.edition && current?.version===last.edition ? "反映完了 ・ v"+last.edition+(last.adopted ? " ・ "+last.adopted+"件採用":"") :
         refreshLabel(last)}</p>
       {refreshState.disabled && !running && <p>更新できません。{refreshState.disabled}</p>}
-      {!!automation?.runs.length && <details>
-        <summary>更新履歴・出典と判定理由</summary>
-        {automation.runs.map(item=><details key={item.id} className="observation">
-          <summary>{date(item.started)} ・ {item.goal && goals[item.goal]+" ・ "}{refreshLabel(item)} ・ 予約額 {item.reservedYen}円</summary>
-          {item.results.map((v,i)=><p key={i}>{v.goal && goals[v.goal]+" ・ "}{errorKindLabel[v.reason] ?? v.reason}
-            {v.url && <> ・ <a href={v.url} target="_blank" rel="noreferrer">{v.url}</a></>}
-            {v.position && " ・ "+v.position}</p>)}
-        </details>)}
+      {!!suggestions.length && <div className="search-suggestions">
+        <small>Google 検索サジェスト</small>
+        {suggestions.map((s, i) => <div className="search-suggestion" key={s.goal + "-" + i}>
+          <small>{goals[s.goal] ?? s.goal}</small>
+          <iframe
+            className="suggestion-frame"
+            title={"Google 検索サジェスト（" + (goals[s.goal] ?? s.goal) + "）"}
+            sandbox="allow-popups allow-popups-to-escape-sandbox allow-top-navigation-by-user-activation"
+            referrerPolicy="no-referrer"
+            srcDoc={s.renderedContent}
+          />
+        </div>)}
+      </div>}
+      {latestRun && <details>
+        <summary>直近の更新結果・出典と判定理由（{date(latestRun.started)} ・ 予約額 {latestRun.reservedYen}円）</summary>
+        {!latestRun.results.length && <p>該当する候補はありませんでした。</p>}
+        {latestRun.results.map((v,i)=><p key={i}>{v.goal && goals[v.goal]+" ・ "}{errorKindLabel[v.reason] ?? v.reason}
+          {v.domains?.length ? " ・ "+v.domains.join(" / ") : v.domain ? " ・ "+v.domain : ""}
+          {v.url && <> ・ <a href={v.url} target="_blank" rel="noreferrer">{v.title ?? v.url}</a></>}
+          {v.position && " ・ "+v.position}</p>)}
       </details>}
     </section>}
 
