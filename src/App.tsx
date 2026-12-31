@@ -169,12 +169,11 @@ export function App() {
 
   async function update(next: Profile) {
     if (locked) { latest.current = next; setProfile(next); return; }
-    const merged: Profile = { ...next, knowledgeKey: latest.current.knowledgeKey };
+    const { profile: merged, committed } = committer.current!.edit(next);
     setProfile(merged);
     setSaved(false);
     try {
-      const committed = await committer.current!.edit(merged);
-      if (!committed) return;
+      if (!await committed) return;
       setSaved(true);
       setError("");
     } catch {

@@ -20,13 +20,15 @@ export function createProfileCommitter(hooks: {
 
   return {
     edit(next: Profile) {
-      const merged: Profile = { ...next, knowledgeKey: hooks.getLatest().knowledgeKey };
+      const key = hooks.getLatest().knowledgeKey;
+      const merged: Profile = next.knowledgeKey === key ? next : { ...next, knowledgeKey: key };
       hooks.setLatest(merged);
-      return enqueue(async () => {
+      const committed = enqueue(async () => {
         if (hooks.getLatest() !== merged) return false;
         await hooks.persist(merged);
         return hooks.getLatest() === merged;
       });
+      return { profile: merged, committed };
     },
     sync(before: Profile, next: Profile, base: Snapshot) {
       return enqueue(async () => {

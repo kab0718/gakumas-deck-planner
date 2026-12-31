@@ -158,14 +158,50 @@ test("user edit during edition persist keeps storage aligned and blocks stale sy
   const editionTask=committer.edition(before,"k4",false);
   await started;
   const edited={...before,owned:{...before.owned,H2:{level:35}}};
-  const editTask=committer.edit(edited);
+  const {profile:mergedEdit,committed:editTask}=committer.edit(edited);
   const staleSync=committer.sync(before,{...before,owned:{...before.owned,H1:{level:20}}},{"card:H1":{version:1,value:{level:20}}});
   release();
   await assert.rejects(editionTask,/入力が変わりました/);
   assert.equal(await editTask,true);
   await assert.rejects(staleSync,/入力が変わりました/);
-  assert.equal(stored.profile,latest);
+  assert.equal(mergedEdit,latest);
+  assert.equal(stored.profile,mergedEdit);
   assert.deepEqual(latest.owned.H2,{level:35});
   assert.equal(latest.knowledgeKey,"k1");
   assert.equal(stored.sync,undefined);
+});
+
+test("edit preserves reference identity across latest, storage, backup restore, and persist failure",async()=>{
+  let latest={...sample(),knowledgeKey:"k4"};
+  let stored={profile:latest,sync:{"card:H1":{version:1,value:{level:20}}}};
+  let failPersist=false;
+  const committer=createProfileCommitter({
+    getLatest:()=>latest,
+    setLatest:next=>{latest=next;},
+    persist:async(profile,sync)=>{
+      if (failPersist) throw Error("quota exceeded");
+      stored={profile,sync:sync===null ? undefined : sync ?? stored.sync};
+    },
+  });
+  // Stale closure edit (older knowledgeKey k1) preserves latest knowledgeKey k4 with one shared reference.
+  const staleEdit={...sample(),knowledgeKey:"k1",owned:{H1:{level:30}}};
+  const {profile:first,committed:firstDone}=committer.edit(staleEdit);
+  assert.equal(await firstDone,true);
+  assert.equal(first,latest);
+  assert.equal(stored.profile,first);
+  assert.equal(first.knowledgeKey,"k4");
+
+  // Backup restore using the exact React profile reference returned by edit succeeds and clears sync.
+  const backup={...sample(),owned:{H2:{level:40}}};
+  const {updated}=await committer.edition(first,undefined,true,backup,true);
+  assert.equal(updated,latest);
+  assert.equal(stored.profile,updated);
+  assert.equal(updated.knowledgeKey,"k4");
+  assert.equal(stored.sync,undefined);
+
+  // Failed persist keeps latest === returned profile so error UI is not swallowed.
+  failPersist=true;
+  const {profile:failed,committed:failDone}=committer.edit({...updated,owned:{H2:{level:45}}});
+  await assert.rejects(failDone,/quota exceeded/);
+  assert.equal(latest,failed);
 });
