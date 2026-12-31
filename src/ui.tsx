@@ -34,15 +34,14 @@ function FallbackBadge({ id, name }: { id: string; name: string }) {
       title={name+"（"+card.rarity+" / "+card.type+" / "+planLabel+" / ID:"+shortId+"）"}>
       <span className="badge-top"><b>{card.rarity}</b><span>{card.type}</span></span>
       <span className="badge-plan">{planLabel}</span>
-      <span className="badge-id">#{shortId}</span>
     </span>;
   }
   const idol = idolFor(id);
   if (idol) {
     const planLabel = plans[idol.plan] ?? idol.plan;
     return <span className="cover card-badge tone-idol" title={name+"（"+planLabel+" / ID:"+shortId+"）"}>
-      <span className="badge-top"><b>{idol.rarity ?? "P"}</b><span>{planLabel}</span></span>
-      <span className="badge-id">#{shortId}</span>
+      <span className="badge-top"><b>{idol.rarity ?? "P"}</b></span>
+      <span className="badge-plan">{planLabel}</span>
     </span>;
   }
   return <span className="cover unavailable" title={name}>#{shortId}</span>;
