@@ -58,7 +58,14 @@ jobs:
           workload_identity_provider: projects/${{ vars.GCP_PROJECT_NUMBER }}/locations/global/workloadIdentityPools/planner-actions/providers/github
           service_account: planner-deploy@${{ vars.GCP_PROJECT_ID }}.iam.gserviceaccount.com
       - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
-      - name: Build the cloud directory and deploy the resulting digest
+      - name: Check both Cloud Run services before building
+        shell: bash
+        run: |
+          for service in planner-analysis planner; do
+            gcloud run services describe "$service" --project="$PROJECT" --region="$REGION" \
+              --format='value(status.latestReadyRevisionName)'
+          done
+      - name: Build once and deploy the same digest to the worker and planner
         shell: bash
         run: |
           image="$REGION-docker.pkg.dev/$PROJECT/sample/planner"
@@ -76,5 +83,18 @@ jobs:
             esac
           done
           digest=$(gcloud builds describe "$build" --region="$REGION" --format='value(results.images[0].digest)')
-          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
-          gcloud run services update planner --region="$REGION" --image="$image@$digest" --quiet
+          if [[ ! "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+            echo "Cloud Build returned an invalid image digest" >&2
+            exit 1
+          fi
+          for service in planner-analysis planner; do
+            gcloud run services update "$service" --project="$PROJECT" --region="$REGION" \
+              --image="$image@$digest" --quiet
+            deployed=$(gcloud run services describe "$service" --project="$PROJECT" --region="$REGION" \
+              --format='value(spec.template.spec.containers[0].image)')
+            if [[ "$deployed" != "$image@$digest" ]]; then
+              echo "Unexpected image on $service" >&2
+              exit 1
+            fi
+            echo "$service deployed $digest"
+          done

@@ -29,10 +29,16 @@ npm run dev
 | ローカル検証 | `npm run dev` でTypeScript APIを起動。個人用はリポジトリ外に調査資料を用意し、クエリなしで開く。手入力・承認・模擬解析を試せる。APIの変更はメモリ上だけに残る |
 | Firestore検証 | Java と Git 管理外の `.local/emulators/cloud-firestore-emulator-v1.19.8.jar` を用意し、別ターミナルで `npm run emulator` を起動して、`npm run import:master` の後に `npm run dev:firestore` を実行 |
 | 旧環境の復旧 | [Railsの手順](server/README.md)に従って `npm run dev:knowledge` と `npm run dev:legacy` を別々に起動 |
-| 本人用Cloud Run | `npm run build:cloud` で配布物を生成し、`cloud/Dockerfile` から起動。本人認証と配信設定は[移行手順の段階6](docs/migration.md)を参照。現行配信は手持ち同期に対応。攻略情報タブは未配信 |
+| 本人用Cloud Run | `npm run build:cloud` で配布物をローカル検証。本人認証と配信設定は[移行手順の段階6](docs/migration.md)を参照 |
 
 - `npm test` で編成の探索や保存処理をテストします。
 - `npm run build` で型チェックとビルドを実行します。
+
+### 本番リリース
+
+本番への反映と切り戻しは必ず [GitHub Actions](.github/workflows/deploy.yml) 経由で行います。ローカルから本番へ直接デプロイしません。PR ではテストだけを実行します。マージ後、`main` への push でテストが通ると、Cloud Build で一度だけビルドし、同じイメージを非公開ワーカー `planner-analysis`、画面・API `planner` の順に配信します。ドキュメントだけの変更は配信対象外です。
+
+配信は両サービスの更新に成功したことを Actions のログで確認します。途中で失敗した場合は原因を解消して最新の `main` のワークフローを再実行します。切り戻す場合は対象の変更を取り消す PR をマージします。
 
 [仕様書](docs/specification.md) · [データの扱い](docs/master-data-sources.md) · [移行手順](docs/migration.md)
 
