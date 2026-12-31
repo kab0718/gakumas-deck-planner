@@ -9,6 +9,7 @@ import {
   orderedRarities,
   orderedTypes,
   parseLevelInput,
+  pruneExpandedCards,
   quickLevelsFor,
   shortCardId,
   stepLevel,
@@ -193,11 +194,43 @@ test("所持カードを個別・一括で開閉しても絞り込み対象外�
   assert.deepEqual(updateExpandedCards(closed, ["B", "C"], false), initial);
   assert.deepEqual(initial, new Set(["A"]));
   assert.equal(opened.size, 3);
+
+  // 未所持になったカードID（一括登録の取り消しや同期削除など）は展開状態から除外する
+  assert.equal(pruneExpandedCards(opened, { A: { level: 1 }, B: { level: 1 }, C: { level: 1 } }), opened);
+  const pruned = pruneExpandedCards(opened, { A: { level: 1 }, C: { level: 1 } });
+  assert.deepEqual(pruned, new Set(["A", "C"]));
+  assert.deepEqual(opened, new Set(["A", "B", "C"]));
+});
+
+test("所持カードの0凸指定と未指定を区別して保存・復元し採点入力に渡す", () => {
+  const sr = card({ caps: [30, 35, 40, 45, 50], max: 50 });
+  const backing = new Map();
+  const store = { getItem: k => backing.get(k) ?? null, setItem: (k, v) => backing.set(k, v) };
+  const p = sample();
+  p.owned.H1 = applyLimitBreakChange({ level: 30 }, sr, 0).next;
+  save(store, p);
+  const loadedZero = load(store);
+  assert.equal(loadedZero.owned.H1.limitBreak, 0);
+  assert.equal(toInput(loadedZero).ownedBreaks.H1, 0);
+
+  p.owned.H1 = applyLimitBreakChange(loadedZero.owned.H1, sr, undefined).next;
+  save(store, p);
+  const loadedUnset = load(store);
+  assert.equal(loadedUnset.owned.H1.limitBreak, undefined);
+  assert.equal(toInput(loadedUnset).ownedBreaks.H1, undefined);
 });
 
 test("助っ人の上限解放を変更・解除しても表示Lvと他のカードの設定を保持する", () => {
   const profile = sample();
   const s = profile.lastSelection;
+  assert.equal(s.helperBreaks, undefined);
+
+  // 初期状態（helperBreaks未定義）から0凸設定→解除まで安全に更新できる
+  const firstSet = helperBreakChange(s, "H1", 30, 0);
+  assert.deepEqual(firstSet.helperBreaks, { H1: 0 });
+  assert.equal(firstSet.helperLevels.H1, 30);
+  assert.equal(s.helperBreaks, undefined);
+
   profile.owned.H1 = { level: 35, limitBreak: 1 };
   delete s.helperLevels.H1;
   s.helperBreaks = { H1: 0, H2: 4 };

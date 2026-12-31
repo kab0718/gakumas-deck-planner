@@ -129,7 +129,7 @@ thead { background: #f0f6f6; }
 .search svg { position: absolute; left: 12px; top: 11px; color: var(--muted); }
 .search input { padding-left: 39px; width: 100%; }
 .bulk { padding: 15px 0; gap: 8px 20px; font-size: 13px; }
-.inventory-row { display: flex; align-items: center; padding: 14px 0; border-top: 1px solid var(--line); }
+.inventory-row { display: flex; align-items: center; gap: 16px; padding: 14px 0; border-top: 1px solid var(--line); }
 .identity { cursor: pointer; gap: 16px; }
 .identity .cover { width: 64px; }
 .card-inputs { flex-wrap: wrap; justify-content: space-between; gap: 8px; }
@@ -317,8 +317,6 @@ footer a { color: var(--accent); }
 .sync { margin: 0 0 16px; }
 .sync .heading { flex-wrap: wrap; gap: 8px; }
 .sync .notice button { display: flex; max-width: 100%; white-space: normal; }
-.actions label { font-size: 12px; color: var(--muted); }
-.actions select { width: auto; margin-left: 6px; }
 
 /* Inventory search, non-image card identification, and quick Lv controls */
 .search input { padding-right: 36px; }
@@ -347,11 +345,14 @@ footer a { color: var(--accent); }
 .editor-toggle span { color: var(--ink); margin-right: auto; padding-right: 12px; }
 .editor-toggle svg { transition: transform .16s; }
 .editor-toggle[aria-expanded=true] svg { transform: rotate(180deg); }
-.card-role { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+.card-role { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); white-space: nowrap; }
 .card-role select { color: var(--ink); }
 .limit-break summary { color: var(--accent); }
 .limit-break small { display: block; margin-top: 5px; }
-.limit-break select { margin: 0; }
+.limit-break select { margin: 0; max-width: 100%; }
+.actions .limit-break { margin-right: 0; }
+.actions > details[open] { order: 2; }
+.actions > .limit-break[open] { order: 1; }
 .card-controls .limit-break { width: 100%; order: 0; }
 .personal .card-controls { margin-top: 8px; max-width: none; }
 .quick-levels { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
@@ -378,7 +379,8 @@ footer a { color: var(--accent); }
 .personal .slot .card-badge .badge-top b, .personal .lineup .card-badge .badge-top b, .personal .candidate .card-badge .badge-top b { font-size: 10px; }
 .personal .slot .card-badge .badge-plan, .personal .lineup .card-badge .badge-plan, .personal .candidate .card-badge .badge-plan { font-size: 9px; }
 @media (max-width: 680px) {
-  .card-controls { width: 100%; }
+  .actions > details[open], .actions > .limit-break[open] { order: 0; }
+  .card-controls { width: 100%; max-width: none; }
   .level .stepper { min-width: 26px; padding: 5px; }
   .chip { padding: 4px 8px; font-size: 11px; }
 }

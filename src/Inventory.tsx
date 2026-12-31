@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { cards, eligible, plans, personal, displayName, type Card } from "./catalog.ts";
 import {
   applyLimitBreakChange,
@@ -7,6 +7,7 @@ import {
   maxLevelFor,
   orderedRarities,
   orderedTypes,
+  pruneExpandedCards,
   quickLevelsFor,
   shortCardId,
   summarizeCardTraits,
@@ -43,6 +44,10 @@ export function Inventory({ profile, update, done }: Props) {
   const [expanded, setExpanded] = useState(new Set<string>());
   const [undo, setUndo] = useState<UndoState>();
   const [adjustedNotice, setAdjustedNotice] = useState<{ id: string; text: string }>();
+
+  useEffect(() => {
+    setExpanded(previous => pruneExpandedCards(previous, owned));
+  }, [owned]);
 
   const confusableMap = useMemo(() => detectConfusableCards(cards), []);
   const traitMap = useMemo(() => new Map(cards.map(c => [c.id, summarizeCardTraits(c)])), []);
@@ -239,7 +244,7 @@ export function Inventory({ profile, update, done }: Props) {
             </label>
             {item && <div className="card-controls">
               <button type="button" className="link editor-toggle" aria-expanded={open}
-                aria-label={`${name} ${summary} ${open ? "編集を閉じる" : "編集"}`}
+                aria-label={`${displayName(id)} ${summary} ${open ? "閉じる" : "編集"}`}
                 onClick={() => showEditors([id], !open)}>
                 <span>{summary}</span>
                 {open ? "閉じる" : "編集"}<Icon name="chevron"/>

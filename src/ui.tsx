@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { cardFor, catalog, idolFor, personal, plans } from "./catalog.ts";
 import { helperBreakChange, type Selection } from "./profile.ts";
 import { parseLevelInput, shortCardId, stepLevel, typeTone } from "./inventory-helpers.ts";
@@ -91,14 +91,18 @@ export function LimitBreakOptions({ label, caps, value, minCap = 1, onChange }: 
   label: string; caps: number[]; value?: number; minCap?: number;
   onChange: (value?: number) => void;
 }) {
+  const helpId = useId();
+  const hasDisabled = caps.some(cap => cap < minCap);
   return <details className="limit-break">
     <summary>上限解放{value === undefined ? "（任意）" : ` ${value}凸・上限Lv${caps[value]}`}</summary>
-    <select aria-label={label} value={value ?? ""}
+    <select aria-label={label} aria-describedby={helpId} value={value ?? ""}
       onChange={e => onChange(e.target.value === "" ? undefined : Number(e.target.value))}>
       <option value="">未指定</option>
       {caps.map((cap, n) => <option key={n} value={n} disabled={cap < minCap}>{n}凸・上限Lv{cap}</option>)}
     </select>
-    <small>Lvの上限と攻略情報の凸数条件に使います。</small>
+    <small id={helpId}>
+      Lvの上限と攻略情報の凸数条件に使います。{hasDisabled && "現在のLvより低い上限は、先にLvを下げると選べます。"}
+    </small>
   </details>;
 }
 
