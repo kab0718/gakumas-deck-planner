@@ -4,8 +4,6 @@ const positive=n=>Number.isSafeInteger(n) && n>0;
 const nonNegative=n=>Number.isSafeInteger(n) && n>=0;
 const int=v=>typeof v==="string" && /^(?:0|[1-9]\d*)$/.test(v) ? Number(v) : NaN;
 const failure=errorKind=>({errorKind});
-// Only an actual HTTP 402 can release a reservation, never a field in model output.
-const paymentRequired=Object.freeze(failure("payment_required"));
 const maxBytes=128*1024;
 const ruleKeys=new Set(["modeId","planId","slot","cardId","minLevel","direction","position","reason","partner",
   "minLimitBreak","minTraining","minAwakening","idolId"]);
@@ -154,10 +152,10 @@ export function gemini(env,account,send=fetch) {
       method:operation ? "POST" : "GET",redirect:"error",
       headers:operation ? {"Content-Type":"application/json","x-goog-api-key":env.GEMINI_API_KEY} : {"x-goog-api-key":env.GEMINI_API_KEY},
       ...(operation ? {body:JSON.stringify(payload)} : {}),signal:AbortSignal.timeout(45000)});
-    if (res.status===402) return paymentRequired;
-    if (res.status===429) return failure("rate_limit");
-    if (!res.ok) return failure(res.status>=500 ? "billing_unknown":"fetch_error");
-    return readResponse(res);
+    if (res.status===402) return {ok:false,errorKind:"payment_required"};
+    if (res.status===429) return {ok:false,errorKind:"rate_limit"};
+    if (!res.ok) return {ok:false,errorKind:res.status>=500 ? "billing_unknown":"fetch_error"};
+    return {ok:true,body:await readResponse(res)};
   }
   return {...settings,async extract(source,master,key) {
     if (settings.name!=="gemini" || !env.GEMINI_API_KEY || !key) return failure("ai_disabled");
@@ -181,18 +179,20 @@ export function gemini(env,account,send=fetch) {
     let counted,limits;
     try {
       limits=await call("");
-      if (limits===paymentRequired || limits?.errorKind==="rate_limit") return limits;
-      if (limits?.name!=="models/"+model || !positive(limits.inputTokenLimit) || !positive(limits.outputTokenLimit) ||
-          output>limits.outputTokenLimit || (!video && context<limits.inputTokenLimit)) return failure("estimate_unknown");
+      if (!limits.ok) return failure(limits.errorKind==="payment_required" || limits.errorKind==="rate_limit" ? limits.errorKind : "estimate_unknown");
+      const info=limits.body;
+      if (info?.name!=="models/"+model || !positive(info.inputTokenLimit) || !positive(info.outputTokenLimit) ||
+          output>info.outputTokenLimit || (!video && context<info.inputTokenLimit)) return failure("estimate_unknown");
       counted=await call("countTokens",{contents});
+      if (!counted.ok) return failure(counted.errorKind==="payment_required" || counted.errorKind==="rate_limit" ? counted.errorKind : "estimate_unknown");
     }
     catch (error) { return failure(error?.name==="TimeoutError" ? "timeout":"estimate_unknown"); }
-    if (counted===paymentRequired || counted?.errorKind==="rate_limit") return counted;
-    if (!positive(counted?.totalTokens) || counted.totalTokens>Math.min(context,limits.inputTokenLimit) ||
-        (video && !counted.promptTokensDetails?.some(v=>v?.modality==="VIDEO" && positive(v.tokenCount))))
+    const count=counted.body;
+    if (!positive(count?.totalTokens) || count.totalTokens>Math.min(context,limits.body.inputTokenLimit) ||
+        (video && !count.promptTokensDetails?.some(v=>v?.modality==="VIDEO" && positive(v.tokenCount))))
       return failure("estimate_unknown");
     // URL Context retrieves additional billable text after counting. Reserve the model limit.
-    const tokens=video ? counted.totalTokens : limits.inputTokenLimit;
+    const tokens=video ? count.totalTokens : limits.body.inputTokenLimit;
     const total=BigInt(tokens)*BigInt(inputRate)+BigInt(output)*BigInt(outputRate);
     if (total<=0n) return failure("estimate_unknown");
     const amountBig=(total+999999n)/1000000n+BigInt(fixed);
@@ -206,13 +206,16 @@ export function gemini(env,account,send=fetch) {
       result=await call("generateContent",{contents,...(video ? {} : {tools:[{urlContext:{}}]}),
         generationConfig:{temperature:0,maxOutputTokens:output,...(video ? {responseMimeType:"application/json"} : {})}});
     } catch { return {...usage,errorKind:"billing_unknown"}; }
-    if (result===paymentRequired) {
-      try {
-        if (await account.releaseRejected(key,amount)) usage.reservedYen=0;
-      } catch { /* Keep the reservation estimate if the transaction cannot be confirmed. */ }
-      return {...usage,...paymentRequired};
+    // Only an actual HTTP 402 can release a reservation, never a field in response JSON.
+    if (!result.ok) {
+      if (result.errorKind==="payment_required") {
+        try {
+          if (await account.releaseRejected(key,amount)) usage.reservedYen=0;
+        } catch { /* Keep the reservation estimate if the transaction cannot be confirmed. */ }
+      }
+      return {...usage,errorKind:result.errorKind};
     }
-    try { return {...usage,...(result?.errorKind ? failure(result.errorKind) : parse(result,source,master))}; }
+    try { return {...usage,...parse(result.body,source,master)}; }
     catch { return {...usage,errorKind:"invalid_input"}; }
   }};
 }

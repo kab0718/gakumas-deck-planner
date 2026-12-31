@@ -62,27 +62,32 @@ jobs:
         shell: bash
         run: |
           for service in planner-analysis planner; do
-            gcloud run services describe "$service" --project="$PROJECT" --region="$REGION" \
-              --format='value(status.latestReadyRevisionName)'
+            rev=$(gcloud run services describe "$service" --project="$PROJECT" --region="$REGION" \
+              --format='value(status.latestReadyRevisionName)')
+            if [[ -z "$rev" ]]; then
+              echo "No ready revision on $service" >&2
+              exit 1
+            fi
+            echo "$service ready $rev"
           done
       - name: Build once and deploy the same digest to the worker and planner
         shell: bash
         run: |
           image="$REGION-docker.pkg.dev/$PROJECT/sample/planner"
-          build=$(gcloud builds submit cloud --region="$REGION" --config=.github/cloudbuild.yaml \
+          build=$(gcloud builds submit cloud --project="$PROJECT" --region="$REGION" --config=.github/cloudbuild.yaml \
             --service-account="projects/$PROJECT/serviceAccounts/planner-build@$PROJECT.iam.gserviceaccount.com" \
             --gcs-source-staging-dir="gs://${PROJECT}_cloudbuild/source" \
             --substitutions="_TAG=$GITHUB_SHA" --async --format='value(id)')
           echo "Cloud Build $build"
           while true; do
-            status=$(gcloud builds describe "$build" --region="$REGION" --format='value(status)')
+            status=$(gcloud builds describe "$build" --project="$PROJECT" --region="$REGION" --format='value(status)')
             case "$status" in
               SUCCESS) break ;;
               PENDING|QUEUED|WORKING) sleep 10 ;;
               *) echo "Build failed ($status)" >&2; exit 1 ;;
             esac
           done
-          digest=$(gcloud builds describe "$build" --region="$REGION" --format='value(results.images[0].digest)')
+          digest=$(gcloud builds describe "$build" --project="$PROJECT" --region="$REGION" --format='value(results.images[0].digest)')
           if [[ ! "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
             echo "Cloud Build returned an invalid image digest" >&2
             exit 1

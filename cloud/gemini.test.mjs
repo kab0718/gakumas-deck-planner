@@ -141,8 +141,41 @@ test("HTTP 402 is distinct from retrieval failure and only releases the rejected
   assert.equal(t.calls.length,2);
   assert.equal(t.reserved.get("gemini").reservedYen,3);
   const misleading=setup(article,()=>Response.json({errorKind:"payment_required"}));
-  assert.equal((await misleading.run()).reservedYen,3);
+  const misleadingResult=await misleading.run();
+  assert.equal(misleadingResult.errorKind,"fetch_error");
+  assert.equal(misleadingResult.reservedYen,3);
   assert.equal(misleading.reserved.get("gemini").reservedYen,3);
+  const misleadingPreflight=setup(article,undefined,env,()=>Response.json({errorKind:"rate_limit"}));
+  assert.equal((await misleadingPreflight.run()).errorKind,"estimate_unknown");
+  assert.equal(misleadingPreflight.calls.length,0);
+});
+
+test("unconfirmed 402 reservation release keeps the conservative estimate and notifies the user",async()=>{
+  const repo=memory(),tasks=[];
+  const engine=gemini(env,{
+    reserve:async()=>null,
+    releaseRejected:async()=>{throw Error("firestore unavailable");},
+  },async(url,options)=>{
+    if (options.method==="GET") return Response.json({name:"models/gemini-test",inputTokenLimit:2000,outputTokenLimit:1000});
+    if (url.endsWith(":countTokens")) return Response.json({totalTokens:500});
+    return new Response(null,{status:402});
+  });
+  const api=createApi([master],repo,undefined,engine,true,async task=>tasks.push(task));
+  const call=async (path="",body)=>{
+    const res=await api(new Request("https://example.org/api/knowledge"+path+"?master="+master.revision,{
+      method:body?"POST":"GET",headers:{"X-Planner":"knowledge","Content-Type":"application/json"},
+      body:body && JSON.stringify(body)}));
+    assert.ok(res.ok);
+    return res.json();
+  };
+  const {sources}=await call("/sources",article);
+  await call("/runs",{sourceIds:sources.map(s=>s.id),requestKey:"release-fail-test"});
+  await api.processTask(tasks[0]);
+  const {runs:[run]}=await call();
+  assert.equal(run.status,"failed");
+  assert.deepEqual(run.usage,{apiCalls:1,estimatedYen:3});
+  assert.equal(run.results[0].errorKind,"payment_required");
+  assert.match(run.results[0].problem,/予算予約の解除を確認できませんでした。/);
 });
 
 test("one payment rejection stops the batch and leaves no retry button or drafts",async()=>{
@@ -262,7 +295,7 @@ test("disabling AI after acceptance ends the batch without sending requests",asy
   const {sources}=await post("/sources",article);
   const sourceIds=sources.map(s=>s.id);
   await post("/runs",{sourceIds,requestKey:"before-disable"});
-  const disabled=createApi([master],repo,undefined,gemini({},()=>assert.fail()),true);
+  const disabled=createApi([master],repo,undefined,gemini({},{reserve:()=>assert.fail(),releaseRejected:()=>assert.fail()}),true);
   await disabled.processTask(tasks[0]);
   const state=await repo.load(master.revision);
   assert.equal(state.runs[0].status,"failed");
@@ -274,4 +307,10 @@ test("disabling AI after acceptance ends the batch without sending requests",asy
   await createApi([master],repo,undefined,higherLimit.engine,true).processTask(tasks[1]);
   assert.equal((await repo.load(master.revision)).runs[0].results[0].errorKind,"configuration_changed");
   assert.equal(higherLimit.calls.length,0);
+  await post("/runs",{sourceIds,requestKey:"prompt-change"});
+  assert.equal(tasks.length,3);
+  const olderPrompt=setup();
+  await createApi([master],repo,undefined,{...olderPrompt.engine,promptVersion:"extract-v1"},true).processTask(tasks[2]);
+  assert.equal((await repo.load(master.revision)).runs[0].results[0].errorKind,"configuration_changed");
+  assert.equal(olderPrompt.calls.length,0);
 });

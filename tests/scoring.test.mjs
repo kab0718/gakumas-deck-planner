@@ -65,6 +65,18 @@ test("全プラン共通の助っ人推奨でも、承認・目標・完凸・�
   assert.ok(validKnowledge(pair));
   assert.deepEqual(deckClaims({...input,knowledge:pair},[],"H1"),[]);
   assert.equal(deckClaims({...input,knowledge:pair,owned:{B:1}},["B"],"H1").length,1);
+  for (const idolId of ["demo-sense","demo-logic","demo-anomaly"]) {
+    const profile=setup();
+    profile.owned.H3={level:30};
+    profile.lastSelection.idolId=idolId;
+    profile.lastSelection.helperBreaks={H1:4};
+    profile.lastSelection.fixed=["B","C","D","E","H3"];
+    profile.idolStates[idolId]={training:0,awakening:0};
+    const approved=search(toInput(profile,pair)).decks.find(d=>d.helper.id==="H1");
+    const pending=search(toInput(profile,edition({...shared,status:"pending"}))).decks.find(d=>d.helper.id==="H1");
+    assert.equal(approved?.bonus,1);
+    assert.equal(pending?.bonus,0);
+  }
 });
 test("v0.6 相方の左右を入れ替えても重複は1回、矛盾は保留、異なる条件は独立", () => {
   const p = setup();
