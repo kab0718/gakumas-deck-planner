@@ -246,6 +246,10 @@ test("validSearchSuggestion accepts unmodified Google Search Suggestions HTML an
     '<style/><!--</style><meta http-equiv="refresh" content="0;url=https://evil.example"><script>alert(1)</script>--><a href="https://www.google.com/search?q=1">q</a>',
     '<style/><div><a href="https://www.google.com/search?q=1">q</a></div>',
     '<title>x</title><a href="https://www.google.com/search?q=1">q</a>',
+    '<style>.a{}</style\u00a0>@import url(/x.css);</style><a href="https://www.google.com/search?q=1">q</a>',
+    '<svg><style>&#x40;import url(/x.css);</style></svg><a href="https://www.google.com/search?q=1">q</a>',
+    '<div style="background:&#x75;rl(/x)"><a href="https://www.google.com/search?q=1">q</a></div>',
+    '<div style="background:\\75rl(/x)"><a href="https://www.google.com/search?q=1">q</a></div>',
     '<a href="https://www.google.com/search?q=1">'+"x".repeat(70000)+"</a>",
   ]) {
     assert.equal(validSearchSuggestion(bad),false,"should reject: "+String(bad).slice(0,60));

@@ -9,6 +9,7 @@ const SAFE_TAGS = new Set([
 ]);
 const URL_ATTRS = new Set(["href", "xlink:href", "src", "poster", "background"]);
 const BLOCKED_ATTRS = new Set(["srcdoc", "formaction", "action"]);
+const isAsciiWs = (ch: string) => ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "\f";
 
 function safeHttps(value: string) {
   if (/[\x00-\x1f\x7f]|&#/.test(value)) return false;
@@ -37,12 +38,14 @@ export function validSearchSuggestion(html: unknown): html is string {
     return false;
   let i = 0;
   let inStyle = false;
+  let svgDepth = 0;
   let anchorCount = 0;
   const n = html.length;
 
   while (i < n) {
     if (inStyle) {
-      const end = html.slice(i).search(/<\/style\s*>/i);
+      // HTML5 RAWTEXT end tags only allow ASCII whitespace before '>'.
+      const end = html.slice(i).search(/<\/style[ \t\n\r\f]*>/i);
       if (end < 0) return false;
       if (!safeCss(html.slice(i, i + end))) return false;
       const closeEnd = html.indexOf(">", i + end);
@@ -69,15 +72,20 @@ export function validSearchSuggestion(html: unknown): html is string {
     i += nameMatch[0].length;
 
     if (closing) {
-      while (i < n && /\s/.test(html[i])) i++;
+      if (tag === "style") return false;
+      while (i < n && isAsciiWs(html[i])) i++;
       if (html[i] !== ">") return false;
+      if (tag === "svg" && svgDepth > 0) svgDepth--;
       i++;
       continue;
     }
 
+    // In HTML5 foreign content (<svg>), <style> is parsed in DATA state and decodes character references.
+    if (tag === "style" && svgDepth > 0) return false;
+
     let selfClosing = false;
     while (i < n) {
-      while (i < n && /\s/.test(html[i])) i++;
+      while (i < n && isAsciiWs(html[i])) i++;
       if (i >= n) return false;
       if (html[i] === ">") { i++; break; }
       if (html[i] === "/" && html[i + 1] === ">") { selfClosing = true; i += 2; break; }
@@ -89,11 +97,11 @@ export function validSearchSuggestion(html: unknown): html is string {
       if (attr.startsWith("on") || BLOCKED_ATTRS.has(attr)) return false;
       i += attrMatch[0].length;
 
-      while (i < n && /\s/.test(html[i])) i++;
+      while (i < n && isAsciiWs(html[i])) i++;
       let value = "";
       if (html[i] === "=") {
         i++;
-        while (i < n && /\s/.test(html[i])) i++;
+        while (i < n && isAsciiWs(html[i])) i++;
         if (i >= n) return false;
         const quote = html[i];
         if (quote === '"' || quote === "'") {
@@ -103,7 +111,7 @@ export function validSearchSuggestion(html: unknown): html is string {
           i = close + 1;
         } else {
           const start = i;
-          while (i < n && !/[\s>]/.test(html[i])) {
+          while (i < n && !isAsciiWs(html[i]) && html[i] !== ">") {
             if (html[i] === "<" || html[i] === '"' || html[i] === "'") return false;
             i++;
           }
@@ -112,7 +120,7 @@ export function validSearchSuggestion(html: unknown): html is string {
       }
 
       if (attr === "style") {
-        if (!safeCss(value) || /url\s*\(/i.test(value)) return false;
+        if (!safeCss(value) || /&(?:#|[a-z]+;)|\\|url\s*\(/i.test(value)) return false;
       } else if (URL_ATTRS.has(attr)) {
         const trimmed = value.trim();
         if (tag === "a" && attr === "href") {
@@ -131,6 +139,8 @@ export function validSearchSuggestion(html: unknown): html is string {
     if (tag === "style") {
       if (selfClosing) return false;
       inStyle = true;
+    } else if (tag === "svg" && !selfClosing) {
+      svgDepth++;
     }
   }
 
