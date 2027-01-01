@@ -24,3 +24,4 @@ shared/src/*
 !tasks.mjs
 !gemini.mjs
 !automatic.mjs
+!images.mjs

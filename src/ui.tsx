@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { createContext, useContext, type ReactNode, useEffect, useId, useState } from "react";
 import { cardFor, catalog, idolFor, personal, plans } from "./catalog.ts";
 import { helperBreakChange, type Selection } from "./profile.ts";
 import { parseLevelInput, shortCardId, stepLevel, typeTone } from "./inventory-helpers.ts";
@@ -49,8 +49,34 @@ function FallbackBadge({ id, name }: { id: string; name: string }) {
   return <span className="cover unavailable" title={name}>#{shortId}</span>;
 }
 
+const AvailableImages=createContext(new Set<string>());
+const imageBase=()=>"/api/images/private/"+personal?.version+"/";
+export function usePrivateImagesAvailable() {
+  return useContext(AvailableImages).size>0;
+}
+
+export function PrivateImages({children}:{children:ReactNode}) {
+  const [ids,setIds]=useState(new Set<string>());
+  useEffect(()=>{
+    if (import.meta.env.MODE!=="cloud" || !personal) return;
+    const controller=new AbortController();
+    void fetch(imageBase()+"index.json",{signal:controller.signal,cache:"no-store",redirect:"error"})
+      .then(async response=>{
+        if (!response.ok) return;
+        const list=await response.json();
+        if (Array.isArray(list)) setIds(new Set(list));
+      }).catch(()=>{}); // Images are optional, including offline.
+    return ()=>controller.abort();
+  },[]);
+  return <AvailableImages.Provider value={ids}>{children}</AvailableImages.Provider>;
+}
+
 export function Thumbnail({ id, name, hideImage = false }: { id: string; name: string; hideImage?: boolean }) {
   const [failed, setFailed] = useState(false);
+  const approved = useContext(AvailableImages).has(id);
+  if (import.meta.env.MODE==="cloud" && approved && !hideImage && !failed)
+    return <img className="cover" src={imageBase()+encodeURIComponent(id)} alt={name} loading="lazy"
+      decoding="async" referrerPolicy="no-referrer" onError={()=>setFailed(true)}/>;
   const file = personal?.images[id];
   if (!import.meta.env.DEV || import.meta.env.MODE === "cloud" || import.meta.env.MODE === "rehearsal" || hideImage || !file || failed) {
     return <FallbackBadge id={id} name={name}/>;
