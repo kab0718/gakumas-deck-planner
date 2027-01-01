@@ -430,18 +430,62 @@ test("explicit unlimited still reserves exactly once, keeps metering and respect
   assert.deepEqual(await account.summary(),{reservedYen:103,youtubeQuota:100,tavilyCredits:1.5,
     calculatedYen:0.8,confirmedYen:0,freeTierExceeded:true});
   assert.equal(await account.record("video",{youtubeQuota:-1}),false);
+  assert.equal(await account.record("video",null),false);
+  assert.equal(await account.record("video",[]),false);
+  assert.equal(await account.record("",{youtubeQuota:1}),false);
+  assert.equal(await account.record("missing",{youtubeQuota:1}),false);
+  assert.equal(await account.record("video",{youtubeQuota:100,extra:1}),false);
+  assert.equal(await account.record("video",{tavilyCredits:NaN}),false);
+  assert.equal(await account.record("video",{tavilyCredits:Infinity}),false);
   assert.equal(await account.reserve("after",1,103),"budget_exceeded");
   assert.equal(await account.reserve("after",1,104),null);
+  // Floating-point sums avoid IEEE-754 drift (e.g. 0.62 * 3 === 1.86, 0.1 + 0.2 === 0.3).
+  const floatDb=knowledgeStore(),floatAccount=ledger(floatDb);
+  for (const k of ["f1","f2","f3"]) {
+    assert.equal(await floatAccount.reserve(k,1,"unlimited"),null);
+    assert.equal(await floatAccount.record(k,{calculatedYen:0.62,tavilyCredits:0.1}),true);
+  }
+  assert.deepEqual(await floatAccount.summary(),{reservedYen:3,calculatedYen:1.86,tavilyCredits:0.3});
+  // Released (HTTP 402) reservations cannot be metered afterward.
+  assert.equal(await floatAccount.reserve("rej",2,"unlimited"),null);
+  assert.equal(await floatAccount.releaseRejected("rej",2),true);
+  assert.equal(await floatAccount.record("rej",{confirmedYen:0}),false);
   const t=setup(video,async()=>{
     const body=await response(video).json();
     Object.assign(body.usageMetadata,{promptTokenCount:500,candidatesTokenCount:50,thoughtsTokenCount:10});
     return Response.json(body);
-  },unlimited);
+  },{...unlimited,AI_TOOL_YEN:"2"});
   const result=await t.run();
+  // Video extraction sends no tools, so AI_TOOL_YEN is not added to calculatedYen.
   assert.deepEqual(result.usage,{inputTokens:500,outputTokens:60,calculatedYen:0.62});
-  assert.equal(result.reservedYen,2);
+  assert.equal(result.reservedYen,4);
+  assert.deepEqual(await t.engine.summary(),{reservedYen:4,inputTokens:500,outputTokens:60,calculatedYen:0.62});
   assert.equal((await t.run()).errorKind,"billing_unknown");
   assert.equal(t.calls.length,1);
+  // Article extraction includes toolUsePromptTokenCount and AI_TOOL_YEN in calculatedYen.
+  const art=setup(article,async()=>{
+    const body=await response(article).json();
+    Object.assign(body.usageMetadata,{promptTokenCount:400,toolUsePromptTokenCount:100,candidatesTokenCount:60});
+    return Response.json(body);
+  },{...unlimited,AI_TOOL_YEN:"2"});
+  const artResult=await art.run();
+  assert.deepEqual(artResult.usage,{inputTokens:500,outputTokens:60,calculatedYen:2.62});
+  // Metering write failure marks billing_unknown without calling Gemini again.
+  let recordCalls=0;
+  const brokenMeter=gemini(unlimited,{
+    reserve:async()=>null,
+    releaseRejected:async()=>false,
+    record:async()=>{recordCalls++;throw Error("write failed");},
+  },async(url,options)=>{
+    if (options.method==="GET") return Response.json({name:"models/gemini-test",inputTokenLimit:2000,outputTokenLimit:1000});
+    if (url.endsWith(":countTokens")) return Response.json({totalTokens:500,promptTokensDetails:details});
+    const body=await response(article).json();
+    Object.assign(body.usageMetadata,{promptTokenCount:500,candidatesTokenCount:50});
+    return Response.json(body);
+  });
+  const brokenRes=await brokenMeter.extract(article,master,"broken-meter");
+  assert.equal(brokenRes.errorKind,"billing_unknown");
+  assert.equal(recordCalls,1);
   for (const [status,kind,amount] of [[402,"payment_required",0],[429,"rate_limit",3],[500,"billing_unknown",3]]) {
     const s=setup(article,()=>new Response(null,{status}),unlimited);
     assert.equal((await s.run()).errorKind,kind);
@@ -451,20 +495,42 @@ test("explicit unlimited still reserves exactly once, keeps metering and respect
   }
 });
 
-test("manual work queued under a finite cap stops before generation after a policy change",async()=>{
+test("manual work queued under finite or unlimited cap stops before generation after a policy change, and exposes metering",async()=>{
   const repo=memory(),tasks=[];
-  const t=setup(article);
+  const t=setup(article,async()=>{
+    const body=await response(article).json();
+    Object.assign(body.usageMetadata,{promptTokenCount:500,candidatesTokenCount:50});
+    return Response.json(body);
+  });
   const api=createApi([master],repo,undefined,t.engine,true,async task=>tasks.push(task));
-  const post=async(path,body)=>{
+  const call=async(path="",body)=>{
     const res=await api(new Request("https://example.org/api/knowledge"+path+"?master="+master.revision,{
-      method:"POST",headers:{"X-Planner":"knowledge","Content-Type":"application/json"},body:JSON.stringify(body)}));
+      method:body?"POST":"GET",headers:{"X-Planner":"knowledge","Content-Type":"application/json"},
+      body:body && JSON.stringify(body)}));
     assert.ok(res.ok);
     return res.json();
   };
-  const {sources}=await post("/sources",article);
-  await post("/runs",{sourceIds:sources.map(s=>s.id),requestKey:"switch-budget"});
+  const {sources}=await call("/sources",article);
+  await call("/runs",{sourceIds:sources.map(s=>s.id),requestKey:"switch-budget"});
   const worker=setup(article,undefined,{...env,AI_BUDGET_YEN:"unlimited"});
   await createApi([master],repo,undefined,worker.engine,true,async()=>{}).processTask(tasks[0]);
   assert.equal(worker.calls.length,0);
   assert.equal((await repo.load(master.revision)).runs[0].results[0].errorKind,"configuration_changed");
+
+  // Unlimited -> finite policy change also stops before generation.
+  const unlimitedApi=createApi([master],repo,undefined,worker.engine,true,async task=>tasks.push(task));
+  const uRes=await unlimitedApi(new Request("https://example.org/api/knowledge/runs?master="+master.revision,{
+    method:"POST",headers:{"X-Planner":"knowledge","Content-Type":"application/json"},
+    body:JSON.stringify({sourceIds:sources.map(s=>s.id),requestKey:"switch-to-finite"})}));
+  assert.ok(uRes.ok);
+  await api.processTask(tasks[1]);
+  assert.equal(t.calls.length,0);
+  assert.equal((await repo.load(master.revision)).runs[0].results[0].errorKind,"configuration_changed");
+
+  // Matching policy executes and exposes metering via GET /api/knowledge.
+  await call("/runs",{sourceIds:sources.map(s=>s.id),requestKey:"matching-policy"});
+  await api.processTask(tasks[2]);
+  const state=await call();
+  assert.deepEqual(state.metering,{reservedYen:3,inputTokens:500,outputTokens:50,calculatedYen:0.6});
+  assert.deepEqual(state.runs[0].results[0].usage,{inputTokens:500,outputTokens:50,calculatedYen:0.6});
 });

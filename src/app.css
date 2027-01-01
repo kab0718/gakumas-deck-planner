@@ -264,6 +264,8 @@ footer a { color: var(--accent); }
 @media (max-width: 600px) { .counts { grid-template-columns: 1fr; } }
 .knowledge { padding-bottom: 50px; }
 .knowledge p { color: var(--muted); font-size: 13px; margin: 10px 0; }
+.metering { margin: 8px 0; }
+.metering small { display: block; }
 .knowledge-grid { display: grid; grid-template-columns: minmax(300px,2fr) minmax(0,3fr); gap: 24px; margin-top: 20px; align-items: start; }
 .knowledge .sheet + .sheet { margin-top: 16px; }
 .knowledge .sheet h2 { font-size: 17px; margin-bottom: 10px; }

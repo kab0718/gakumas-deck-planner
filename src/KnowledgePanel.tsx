@@ -17,15 +17,17 @@ type SourceItem = {
   lastCheckedAt?: string; lastAppliedAt?: string;
 };
 
+const formatAmount = (value: number) => Number.isFinite(value) ? String(Number(value.toFixed(6))) : "不明";
+
 function UsageDetails({usage}: {usage: Usage}) {
   return <small>
     {usage.freeTierExceeded && "無料枠超過の記録あり ・ "}
-    {usage.tavilyCredits!==undefined && "Tavily "+usage.tavilyCredits+"クレジット ・ "}
+    {usage.tavilyCredits!==undefined && "Tavily "+formatAmount(usage.tavilyCredits)+"クレジット ・ "}
     {usage.youtubeQuota!==undefined && "YouTube "+usage.youtubeQuota+"ユニット ・ "}
     {(usage.inputTokens!==undefined || usage.outputTokens!==undefined) &&
       "Gemini 入力 "+(usage.inputTokens ?? "不明")+" / 出力 "+(usage.outputTokens ?? "不明")+" トークン ・ "}
-    単価換算 {usage.calculatedYen===undefined ? "不明" : usage.calculatedYen+"円"} ・
-    確認済み請求額 {usage.confirmedYen===undefined ? "未確認" : usage.confirmedYen+"円"}
+    単価換算 {usage.calculatedYen===undefined ? "不明" : Number.isFinite(usage.calculatedYen) ? formatAmount(usage.calculatedYen)+"円" : "不明"} ・
+    確認済み請求額 {usage.confirmedYen===undefined ? "未確認" : Number.isFinite(usage.confirmedYen) ? formatAmount(usage.confirmedYen)+"円" : "未確認"}
   </small>;
 }
 
@@ -217,7 +219,7 @@ export function KnowledgePanel({ current, selection, apply, refreshState, startR
         ? `Gemini API有効（${extractor.modelVersion} ・ ${extractor.maxCostYen==="unlimited" ? "累積上限なし" : "累積上限 ¥"+extractor.maxCostYen} ・ 1回${maxPerRun}件まで）`
         : `外部AI無効（オフライン検証 ・ 上限0円 ・ 1回${maxPerRun}件まで）`}
     </p>
-    {data?.metering && <div>
+    {data?.metering && <div className="metering">
       <small>累積予約額 {data.metering.reservedYen}円 ・ 以下は記録済みの利用分のみ</small>
       <UsageDetails usage={data.metering}/>
     </div>}
@@ -252,7 +254,7 @@ export function KnowledgePanel({ current, selection, apply, refreshState, startR
       </div>}
       {latestRun && <details className="refresh-results">
         <summary>直近の更新結果・出典と判定理由（{date(latestRun.started)} ・ 予約額 {latestRun.reservedYen}円）</summary>
-        {latestRun.usage?.map(usage=><div key={usage.goal}>{goals[usage.goal]}<UsageDetails usage={usage}/></div>)}
+        {latestRun.usage?.map(usage=><div key={usage.goal}>{(goals[usage.goal] ?? usage.goal)+" ・ "}<UsageDetails usage={usage}/></div>)}
         {!latestRun.results.length && <p>該当する候補はありませんでした。</p>}
         {latestRun.results.map((v,i)=><p key={i}>{v.goal && goals[v.goal]+" ・ "}{errorKindLabel[v.reason] ?? v.reason}
           {v.domains?.length ? " ・ "+v.domains.join(" / ") : v.domain ? " ・ "+v.domain : ""}

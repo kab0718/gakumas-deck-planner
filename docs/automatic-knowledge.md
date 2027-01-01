@@ -25,7 +25,7 @@ API（`planner`）と非公開ワーカー（`planner-analysis`）で共通（�
 | --- | --- |
 | `AI_ENABLED=1`, `AUTO_ENABLED=1`, `AUTO_RIGHTS_CONFIRMED=1` | 利用条件を確認した後の明示的な有効化 |
 | `AUTO_MASTER_VERSION` | 許可した個人用マスターの40桁の版。版の切替後は隔離状態を確認し、許可版を更新するまで実行しない |
-| `AI_MODEL`, `AI_BUDGET_YEN` | 使用する Gemini モデルと、グラウンディングおよび手動解析を合算した累積上限（円）。日次リセットなし |
+| `AI_MODEL`, `AI_BUDGET_YEN` | 使用する Gemini モデルと、グラウンディングおよび手動解析を合算した累積上限（正の整数円、または明示的な `unlimited`）。日次リセットなし |
 | `AI_INPUT_YEN_PER_MILLION`, `AI_OUTPUT_YEN_PER_MILLION` | 100万トークンあたりの入力・出力単価上限（円・正の整数） |
 | `AI_MAX_INPUT_TOKENS`, `AI_MAX_OUTPUT_TOKENS`, `AI_TOOL_YEN` | 既定の入力・出力トークン上限とツール固定費上限（円・0以上の整数）。手動 URL Context を使う場合、`AI_MAX_INPUT_TOKENS` はモデル入力上限以上に設定する |
 | `AUTO_MAX_INPUT_TOKENS`, `AUTO_MAX_OUTPUT_TOKENS`, `AUTO_GROUNDING_YEN` | （任意）グラウンディング専用の入力・出力トークン上限と1回あたりの検索グラウンディング単価上限（円）。未指定時はそれぞれ `AI_MAX_INPUT_TOKENS`・`AI_MAX_OUTPUT_TOKENS`・`AI_TOOL_YEN` を使用。URL Context 用の100万トークン上限と分離して現実的な上限を予約できる |

@@ -1,6 +1,6 @@
 import {createHash} from "node:crypto";
 import {Failure,overlaps,publishEdition,recommendationKey} from "./shared/backend/knowledge.ts";
-import {gemini,isGroundingRedirect,ledger} from "./gemini.mjs";
+import {gemini,isGroundingRedirect,ledger,parseBudget} from "./gemini.mjs";
 
 const digest=value=>createHash("sha256").update(value).digest("hex");
 const goals=["qualifier_stable","final_high"];
@@ -104,7 +104,7 @@ export function automaticUpdates(db,env,send=fetch,clock=Date.now) {
     if (env.AUTO_ENABLED!=="1" || env.AI_ENABLED!=="1") return "外部AI・検索が無効です。";
     if (env.AUTO_RIGHTS_CONFIRMED!=="1") return "検索結果の利用条件が未確認です。";
     if (!/^[a-f0-9]{40}$/.test(revision) || revision!==env.AUTO_MASTER_VERSION) return "対象外のマスターです。";
-    if (!engine.budget) return "予算が設定されていません。";
+    if (!parseBudget(env.AI_BUDGET_YEN)) return "予算が設定されていません。";
     if (engine.name!=="gemini" || !engine.groundingConfigured || (worker && !env.GEMINI_API_KEY))
       return "検索・解析の設定が不足しています。";
     if (!await account.available(engine.groundingCost*goals.length,engine.budget))
@@ -139,7 +139,7 @@ export function automaticUpdates(db,env,send=fetch,clock=Date.now) {
         if (create) {
           const id=Math.max(clock(),(latest ?? 0)+1);
           run={id,epoch:settings.epoch,requestKey:hash,started:new Date(clock()).toISOString(),
-            status:"queued",budgetYen:engine.budget,reservedYen:0,results:[]};
+            status:"queued",budgetYen:engine.budget,modelVersion:engine.modelVersion,reservedYen:0,results:[]};
           for (const row of history) tx.delete(runs.doc(String(row.get("id"))));
           tx.set(runs.doc(String(id)),run);
         }
@@ -162,7 +162,7 @@ export function automaticUpdates(db,env,send=fetch,clock=Date.now) {
           return request(key);
         }
       }
-      const {results,requestKey,searchSuggestions,...last}=state.run ?? {};
+      const {results,requestKey,searchSuggestions,usage,budgetYen,modelVersion,...last}=state.run ?? {};
       return Response.json({master:revision,disabled,version:state.version,acceptedId:state.acceptedId,
         last:state.run ? last : undefined},{status:key ? state.acceptedId ? 202 : 422 : 200});
     }
@@ -183,7 +183,8 @@ export function automaticUpdates(db,env,send=fetch,clock=Date.now) {
       const candidates=[];
       try {
         const reason=expired(report) ? "タイムアウト" :
-          report.budgetYen!==engine.budget ? "configuration_changed" : await unavailable(revision,true);
+          (report.budgetYen!==engine.budget || report.modelVersion!==engine.modelVersion) ? "configuration_changed" :
+            await unavailable(revision,true);
         if (reason) report.reason=reason;
         else await collect(report,guard,key,candidates);
       } catch { report.reason="更新処理を完了できませんでした。"; }

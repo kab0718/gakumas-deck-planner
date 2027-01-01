@@ -68,11 +68,17 @@ export function siteKey(domain) {
   return parts.slice(-2).join(".");
 }
 
+export function parseBudget(value) {
+  if (value==="unlimited") return "unlimited";
+  const n=int(value);
+  return positive(n) ? n : 0;
+}
+
 // The ceiling includes the worst applicable input tier, tool retrieval and all output.
 export function policy(env) {
-  const budget=env.AI_BUDGET_YEN==="unlimited" ? "unlimited" : int(env.AI_BUDGET_YEN);
+  const budget=parseBudget(env.AI_BUDGET_YEN);
   const model=env.AI_MODEL;
-  if (env.AI_ENABLED!=="1" || !(budget==="unlimited" || positive(budget)) || !/^gemini-[a-z0-9]+(?:[.-][a-z0-9]+)*$/.test(model ?? ""))
+  if (env.AI_ENABLED!=="1" || !budget || !/^gemini-[a-z0-9]+(?:[.-][a-z0-9]+)*$/.test(model ?? ""))
     return {name:"disabled",modelVersion:"ai-disabled",budget:0,cost:0};
   return {name:"gemini",budget,modelVersion:model,promptVersion:"extract-v2",cost:0};
 }
@@ -123,35 +129,55 @@ export function ledger(db) {
     });
   }
   // Keep metering alongside the reservation even after the run history is pruned.
-  const record=(key,usage)=>db.runTransaction(async tx=>{
-    const entry=reservation(key);
-    const saved=await tx.get(entry);
-    if (!saved.exists || saved.get("releasedFor")!==undefined) return false;
-    const fields={};
-    for (const field of ["inputTokens","outputTokens","youtubeQuota","tavilyCredits","calculatedYen","confirmedYen","freeTierExceeded"]) {
-      const value=usage[field];
-      if (value===undefined) continue;
-      if (field==="freeTierExceeded" ? typeof value!=="boolean" :
-          !Number.isFinite(value) || value<0 || value>Number.MAX_SAFE_INTEGER ||
-          (["inputTokens","outputTokens","youtubeQuota"].includes(field) && !Number.isInteger(value))) return false;
-      if (saved.get(field)!==undefined && saved.get(field)!==value) return false;
-      fields[field]=value;
-    }
-    if (!Object.keys(fields).length) return false;
-    const totals={...(await tx.get(ref)).get("totals")};
-    for (const [field,value] of Object.entries(fields)) {
-      if (saved.get(field)!==undefined) continue;
-      if (field==="freeTierExceeded") totals[field]=!!totals[field] || value;
-      else {
-        const sum=(totals[field] ?? 0)+value;
-        if (!Number.isFinite(sum) || sum>Number.MAX_SAFE_INTEGER) return false;
-        totals[field]=sum;
+  const usageFields=new Set(["inputTokens","outputTokens","youtubeQuota","tavilyCredits","calculatedYen","confirmedYen","freeTierExceeded"]);
+  const integerUsageFields=new Set(["inputTokens","outputTokens","youtubeQuota"]);
+  const record=(key,usage)=>{
+    if (typeof key!=="string" || !key || !usage || typeof usage!=="object" || Array.isArray(usage))
+      return Promise.resolve(false);
+    if (Object.keys(usage).some(k=>!usageFields.has(k))) return Promise.resolve(false);
+    return db.runTransaction(async tx=>{
+      const entry=reservation(key);
+      const saved=await tx.get(entry);
+      if (!saved.exists || saved.get("releasedFor")!==undefined) return false;
+      const fields={};
+      let changed=false;
+      for (const field of usageFields) {
+        const raw=usage[field];
+        if (raw===undefined) continue;
+        if (field==="freeTierExceeded" ? typeof raw!=="boolean" :
+            !Number.isFinite(raw) || raw<0 || raw>Number.MAX_SAFE_INTEGER ||
+            (integerUsageFields.has(field) && !Number.isSafeInteger(raw))) return false;
+        const value=raw===0 ? 0 : raw;
+        if (saved.get(field)!==undefined) {
+          if (saved.get(field)!==value) return false;
+        } else {
+          changed=true;
+        }
+        fields[field]=value;
       }
-    }
-    tx.set(ref,{totals},{merge:true});
-    tx.set(entry,{...fields,metered:true},{merge:true});
-    return true;
-  });
+      if (!Object.keys(fields).length) return false;
+      if (!changed) return true;
+      const totals={...(await tx.get(ref)).get("totals")};
+      for (const [field,value] of Object.entries(fields)) {
+        if (saved.get(field)!==undefined) continue;
+        if (field==="freeTierExceeded") totals[field]=!!totals[field] || value;
+        else if (integerUsageFields.has(field)) {
+          const sum=(totals[field] ?? 0)+value;
+          if (!Number.isSafeInteger(sum)) return false;
+          totals[field]=sum;
+        } else {
+          const rawSum=(totals[field] ?? 0)+value;
+          if (!Number.isFinite(rawSum) || rawSum>Number.MAX_SAFE_INTEGER) return false;
+          const sum=Number(rawSum.toFixed(6));
+          if (!Number.isFinite(sum) || sum>Number.MAX_SAFE_INTEGER) return false;
+          totals[field]=sum;
+        }
+      }
+      tx.set(ref,{totals},{merge:true});
+      tx.set(entry,{...fields,metered:true},{merge:true});
+      return true;
+    });
+  };
   const summary=()=>db.runTransaction(async tx=>{
     const snapshot=await tx.get(ref);
     return {reservedYen:snapshot.get("reservedYen") ?? 0,...snapshot.get("totals")};
@@ -517,8 +543,10 @@ export function gemini(env,account,send=fetch) {
       usage.inputTokens=meta.promptTokenCount+extra;
     if (nonNegative(meta.candidatesTokenCount) && nonNegative(thoughts) && nonNegative(meta.candidatesTokenCount+thoughts))
       usage.outputTokens=meta.candidatesTokenCount+thoughts;
-    const cost=usage.inputTokens*inputRate+usage.outputTokens*outputRate;
-    if (nonNegative(cost)) usage.calculatedYen=cost/1_000_000+toolYen;
+    if (usage.inputTokens!==undefined && usage.outputTokens!==undefined && nonNegative(toolYen)) {
+      const micro=BigInt(usage.inputTokens)*BigInt(inputRate)+BigInt(usage.outputTokens)*BigInt(outputRate)+BigInt(toolYen)*1_000_000n;
+      if (micro>=0n && micro<=BigInt(Number.MAX_SAFE_INTEGER)) usage.calculatedYen=Number(micro)/1_000_000;
+    }
     if (!Object.keys(usage).length) return;
     receipt.usage=usage;
     // A metering write failure must never trigger another paid generation.
@@ -542,6 +570,7 @@ export function gemini(env,account,send=fetch) {
   const groundingConfigured=positive(groundingCost);
 
   return {...settings,configured,groundingConfigured,groundingCost,
+    ...(account?.summary ? {summary:()=>account.summary()} : {}),
     async extract(source,master,key,guard) {
       if (settings.name!=="gemini" || !env.GEMINI_API_KEY || !key) return failure("ai_disabled");
       if (!configured)
@@ -597,7 +626,7 @@ export function gemini(env,account,send=fetch) {
         }
         return {...usage,errorKind:result.errorKind};
       }
-      await measure(key,result.body,fixed,usage);
+      await measure(key,result.body,video ? 0 : fixed,usage);
       if (usage.errorKind) return usage;
       try { return {...usage,...parse(result.body,source,master)}; }
       catch { return {...usage,errorKind:"invalid_input"}; }

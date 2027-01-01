@@ -172,6 +172,8 @@ test("cloud manual knowledge, conflicts, three generations and master isolation"
   await call("/runs",{},404);
   await call("",undefined,404,"unknown");
   assert.equal((await call()).sources.length,0);
+  assert.deepEqual((await call()).metering,{reservedYen:0});
+  assert.equal((await call("",undefined,200,version)).metering,undefined);
   assert.equal((await call("/sources",source,201)).sources.length,1);
   const rule={...source,idolId:"idol",minTraining:3,minAwakening:1,minLimitBreak:2,cardId:"personal",minLevel:3,planId:"sense",modeId:"hif",slot:"helper",
     direction:"recommend",position:"第1章",reason:"検証"};

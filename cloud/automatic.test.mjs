@@ -77,7 +77,10 @@ function buildGroundedResponse(items,chunks,options={}) {
     groundingSupports:supports,
     ...(suggestion!==undefined ? {searchEntryPoint:{renderedContent:suggestion}} : {}),
   };
-  return Response.json({candidates:[{finishReason:"STOP",content:{parts},groundingMetadata}]});
+  return Response.json({
+    ...(options.usageMetadata ? {usageMetadata:options.usageMetadata} : {}),
+    candidates:[{finishReason:"STOP",content:{parts},groundingMetadata}],
+  });
 }
 
 function defaultRule(goal,card="H1",patch={}) {
@@ -686,14 +689,65 @@ test("manual batch run analyzes registered URLs with URL Context and shares cumu
   assert.equal(calls,1);
 });
 
-test("automatic work honors explicit unlimited and rejects a changed budget before generation",async t=>{
+test("automatic work honors explicit unlimited, records per-goal metering, and rejects budget or model changes before generation",async t=>{
   const s=await setup(t,{AI_BUDGET_YEN:"unlimited"});
+  s.goals.qualifier_stable=()=>({
+    chunks:[{uri:s.nextRedirect(),title:"seesaawiki.jp"},{uri:s.nextRedirect(),title:"game8.jp"}],
+    items:[{payload:defaultRule("qualifier_stable","H1"),chunkIndices:[0,1]}],
+    suggestion:sampleSuggestion("学マス H.I.F 選抜 安定"),
+    usageMetadata:{promptTokenCount:1000,toolUsePromptTokenCount:500,candidatesTokenCount:200,thoughtsTokenCount:50},
+  });
+  s.goals.final_high=()=>({
+    chunks:[{uri:s.nextRedirect(),title:"gamewith.jp"},{uri:s.nextRedirect(),title:"note.com"}],
+    items:[{payload:defaultRule("final_high","H1"),chunkIndices:[0,1]}],
+    suggestion:sampleSuggestion("学マス H.I.F 本戦 高評価"),
+    usageMetadata:{promptTokenCount:2000,candidatesTokenCount:300},
+  });
   const completed=await s.run();
   assert.equal(s.calls,2);
   assert.equal(completed.automation.runs[0].reservedYen,10);
+  assert.deepEqual(completed.automation.runs[0].usage,[
+    {goal:"qualifier_stable",inputTokens:1500,outputTokens:250,calculatedYen:2.25},
+    {goal:"final_high",inputTokens:2000,outputTokens:300,calculatedYen:2.32},
+  ]);
+  assert.deepEqual(completed.metering,{reservedYen:10,inputTokens:3500,outputTokens:550,calculatedYen:4.57});
+  const status=await s.get("/refresh");
+  assert.equal(status.last.usage,undefined);
+  assert.equal(status.last.budgetYen,undefined);
+  assert.equal(status.last.modelVersion,undefined);
+
+  // Unlimited -> finite budget switch stops before generation.
   await s.start();
-  const other=createApi(s.db,{},revision,sha256,async()=>{},undefined,
+  const finiteWorker=createApi(s.db,{},revision,sha256,async()=>{},undefined,
     automaticUpdates(s.db,env,async()=>{throw Error("unexpected request");},()=>s.now));
-  await other.processTask(s.tasks.at(-1));
+  await finiteWorker.processTask(s.tasks.at(-1));
   assert.equal((await s.get()).automation.runs[0].reason,"configuration_changed");
+
+  // Model change under same budget stops before generation.
+  await s.start();
+  const modelWorker=createApi(s.db,{},revision,sha256,async()=>{},undefined,
+    automaticUpdates(s.db,{...env,AI_BUDGET_YEN:"unlimited",AI_MODEL:"gemini-other"},async()=>{throw Error("unexpected request");},()=>s.now));
+  await modelWorker.processTask(s.tasks.at(-1));
+  assert.equal((await s.get()).automation.runs[0].reason,"configuration_changed");
+
+  // Finite -> unlimited budget switch also stops before generation.
+  const f=await setup(t,{AI_BUDGET_YEN:"100"});
+  await f.start();
+  const unlimitedWorker=createApi(f.db,{},revision,sha256,async()=>{},undefined,
+    automaticUpdates(f.db,{...env,AI_BUDGET_YEN:"unlimited"},async()=>{throw Error("unexpected request");},()=>f.now));
+  await unlimitedWorker.processTask(f.tasks.at(-1));
+  assert.equal((await f.get()).automation.runs[0].reason,"configuration_changed");
+
+  // HTTP 429 under unlimited retains reservation and reports rate_limit without re-calling.
+  const limited=await setup(t,{AI_BUDGET_YEN:"unlimited"});
+  limited.onGenerate=async()=>new Response(null,{status:429});
+  const res429=await limited.run();
+  assert.equal(res429.automation.runs[0].reason,"rate_limit");
+  assert.equal(res429.automation.runs[0].reservedYen,5);
+  assert.equal(res429.metering.reservedYen,5);
+  assert.equal(limited.calls,1);
+
+  // Invalid AI_MODEL with valid budget reports config error, not missing budget.
+  const badModel=await setup(t,{AI_MODEL:"",AI_BUDGET_YEN:"100"});
+  assert.match((await badModel.get("/refresh")).disabled,/設定/);
 });
