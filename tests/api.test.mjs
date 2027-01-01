@@ -225,6 +225,14 @@ test("目標不一致・目標変更・非同期抽出中の参照・中断再�
   assert.equal((await call()).runs[0].usage.estimatedYen,0);
   const capped=setup({cost:2,budget:1,extract:extractor.extract},repo);
   await capped.call("/runs",{sourceIds:[slow.id],requestKey:"overbudget1"},422);
+  for (const badBudget of [NaN,-1]) {
+    const invalid=setup({cost:0,budget:badBudget,extract:extractor.extract},repo);
+    await invalid.call("/runs",{sourceIds:[slow.id],requestKey:"badbudget-"+String(badBudget)},422);
+  }
+  const unlimited=setup({cost:100,budget:"unlimited",extract:extractor.extract},repo);
+  await unlimited.call("/runs",{sourceIds:[slow.id],requestKey:"unlimited01"},202);
+  await unlimited.drain();
+  assert.equal((await unlimited.call()).runs[0].status,"completed");
 });
 
 test("Geminiの予算予約は並行処理でも上限を守り、同一受付を重複させない",{skip:!db},async()=>{

@@ -6,15 +6,19 @@ type Source = { id:number; url:string; title:string; goal:Rule["goal"]; kind:str
   lastCheckedAt?:string; lastAppliedAt?:string; fingerprint?:string; errorKind?:string; error?:string };
 type Draft = { id:number; requestKey:string; rule:Memo & {sourceId?:string}; status:string; checkedAt:string;
   problem?:string; errorKind?:string; sourceRecordId?:number; runId?:number };
-type Outcome = { goal?:Rule["goal"]; sourceId:number; title:string; url:string; status:string; updateIds:number[];
+export type Usage = {
+  inputTokens?:number; outputTokens?:number; tavilyCredits?:number; youtubeQuota?:number;
+  calculatedYen?:number; confirmedYen?:number; freeTierExceeded?:boolean;
+};
+type Outcome = { usage?:Usage; goal?:Rule["goal"]; sourceId:number; title:string; url:string; status:string; updateIds:number[];
   errorKind?:string; problem?:string; skipped?:boolean };
 type Dispatch = (task:{master:string;id:number;requestKey:string;attempt:number})=>Promise<void>;
-type Run = { budgetYen?:number; claim?:{sourceId:number;started:string}; attempt?:number; dispatchedAt?:string; retryOf?:number; id:number; requestKey:string; sourceIds:number[]; status:string; force:boolean; results:Outcome[];
+type Run = { budgetYen?:number|"unlimited"; claim?:{sourceId:number;started:string}; attempt?:number; dispatchedAt?:string; retryOf?:number; id:number; requestKey:string; sourceIds:number[]; status:string; force:boolean; results:Outcome[];
   createdAt:string; finishedAt?:string; extractor:string; modelVersion:string; promptVersion:string;
   usage:{apiCalls:number; estimatedYen:number} };
 type Edition = { id:number; created_at:string; rules:Rule[]; automatic?:string[] };
 type SearchSuggestion = { goal:Rule["goal"]; renderedContent:string };
-type AutomaticRun = {
+type AutomaticRun = { budgetYen?:number|"unlimited"; modelVersion?:string; usage?:(Usage & {goal:Rule["goal"]})[];
   id:number; epoch:number; started:string; goal?:Rule["goal"]; status:string; reservedYen:number; edition?:number;
   requestKey?:string; reason?:string; adopted?:number; progress?:string;
   searchSuggestions?:SearchSuggestion[];
@@ -42,8 +46,9 @@ export function memory():Repository {
 }
 export type Extractor = {
   name?:string; modelVersion?:string; promptVersion?:string;
-  cost:number; budget:number;
-  extract:(source:Readonly<Source>,master:Master,key?:string)=>Promise<{called?:boolean;reservedYen?:number;rule?:Memo; errorKind?:string; fingerprint?:string}>;
+  summary?:()=>Promise<Usage & {reservedYen:number}>;
+  cost:number; budget:number|"unlimited";
+  extract:(source:Readonly<Source>,master:Master,key?:string)=>Promise<{called?:boolean;usage?:Usage;reservedYen?:number;rule?:Memo; errorKind?:string; fingerprint?:string}>;
 };
 const examples = [
   {url:"https://www.youtube.com/watch?v=g72Mvj8o5fU",title:"検証用動画",goal:"qualifier_stable"},
@@ -298,6 +303,7 @@ export function createApi(masters:Master[], repo:Repository=memory(),
             run.usage.estimatedYen=(run.usage.estimatedYen ?? 0)+(outcome.reservedYen ?? 0);
             if (outcome.called || extractor.cost>0) run.usage.apiCalls=(run.usage.apiCalls ?? 0)+1;
             const item:Outcome={sourceId:sid,goal:targetSource.goal,url:targetSource.url,title:targetSource.title,status:"failed",updateIds:[]};
+            if (outcome.usage) item.usage=outcome.usage;
             run.results.push(item);
             if (source) source.lastCheckedAt=now();
             if (outcome.errorKind || !outcome.rule) {
@@ -407,6 +413,7 @@ export function createApi(masters:Master[], repo:Repository=memory(),
           ...publicItem(r),
           stalled:stalled(r),retryable:activeRun(r) ? [] : retryable(r),
         })),otherMasters,examples:cloud ? [] : examples,
+        metering:await extractor.summary?.().catch(()=>undefined),
         extractor:{mode:dispatch ? "tasks" : cloud ? "manual":"fixture",aiEnabled:extractor.name==="gemini",maxSourcesPerRun:5,maxCostYen:extractor.budget,
           estimatedYenPerSource:extractor.cost,modelVersion:extractor.modelVersion ?? "offline-fixture-v1",promptVersion}};
     }
@@ -496,7 +503,9 @@ export function createApi(masters:Master[], repo:Repository=memory(),
         if (b.force!==undefined && typeof b.force!=="boolean") throw new Failure(422);
         const reserved=data.runs.reduce((n,r)=>n+(Number.isFinite(r.usage?.estimatedYen) ? r.usage.estimatedYen : 0),0);
         const estimatedYen=selected.length*extractor.cost;
-        if (!cloud && reserved+estimatedYen>extractor.budget) throw new Failure(422,"更新費用が上限を超えます。");
+        if (!cloud && extractor.budget!=="unlimited" &&
+            (!(Number.isFinite(extractor.budget) && extractor.budget>=0) || reserved+estimatedYen>extractor.budget))
+          throw new Failure(422,"更新費用が上限を超えます。");
         if (dispatch && data.runs.some(r=>activeRun(r) && r.sourceIds.some(id=>selected.includes(id)))) throw new Failure(409);
         for (const id of selected) requireItem(data.sources.find(s=>s.id===id)).status="queued";
         run={id:++data.sequence,requestKey:key,...(retry ? {retryOf:Number(retry[1])}:{}),status:"queued",sourceIds:selected,force:!!retry || b.force===true,

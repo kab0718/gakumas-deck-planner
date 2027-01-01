@@ -57,7 +57,7 @@
 | 設定先 | 設定と検査 |
 | --- | --- |
 | ワーカーの本人確認 | `ANALYSIS_AUDIENCE` はキューの `ANALYSIS_URL`、`ANALYSIS_INVOKER` は `ANALYSIS_CALLER` と同じ値にする。模擬要求でも署名、宛先、確認済みメール、キュー名を検査する |
-| 両サービス | 有効化時のみ `AI_ENABLED=1`、`AI_MODEL`、`AI_BUDGET_YEN`（累積上限、整数円）を設定する。受付後のモデル・予算変更は未処理分を保留し、新しい要求でやり直す |
+| 両サービス | 有効化時のみ `AI_ENABLED=1`、`AI_MODEL`、`AI_BUDGET_YEN`（累積上限、正の整数円または明示的な `unlimited`）を設定する。受付後のモデル・予算変更は未処理分を保留し、新しい要求でやり直す |
 | ワーカーのみ | `GEMINI_API_KEY` は Secret Manager から解析サービスだけに渡す。送信を認める公開ホストは `AI_ALLOWED_HOSTS` にカンマ区切りで列挙する。動画の正規化後のホストは `www.youtube.com` |
 | ワーカーの見積もり | `AI_MAX_INPUT_TOKENS`、`AI_MAX_OUTPUT_TOKENS`、`AI_INPUT_YEN_PER_MILLION`、`AI_OUTPUT_YEN_PER_MILLION` は正の整数。長文・動画・音声・思考を含む最高単価と為替を考慮して切り上げる。`AI_TOOL_YEN` は1回のツール費用の上限を整数円で指定する。無料と確認した場合のみ0を設定する |
 

@@ -1,5 +1,5 @@
 import {automaticUpdates} from "./automatic.mjs";
-import {policy} from "./gemini.mjs";
+import {ledger,policy} from "./gemini.mjs";
 import {taskDispatcher} from "./tasks.mjs";
 import {Firestore} from "@google-cloud/firestore";
 import {GoogleAuth} from "google-auth-library";
@@ -31,7 +31,7 @@ export function createApi(db=createDatabase(),auth=new GoogleAuth({
       headers=>headers.get("X-Planner")==="sync");
     const collection="knowledge";
     // A fixture recommendation must never enter a personal approval queue.
-    const disabled={...policy(process.env),extract:async()=>({errorKind:"ai_disabled"})};
+    const disabled={...policy(process.env),summary:async()=>ledger(db).summary(),extract:async()=>({errorKind:"ai_disabled"})};
     const analysis=meta.version===version ? (extractor?.name ? undefined : extractor) : extractor ?? disabled;
     const repo=repository(db,collection,seed);
     let service;

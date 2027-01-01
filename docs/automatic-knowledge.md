@@ -25,7 +25,7 @@ API（`planner`）と非公開ワーカー（`planner-analysis`）で共通（�
 | --- | --- |
 | `AI_ENABLED=1`, `AUTO_ENABLED=1`, `AUTO_RIGHTS_CONFIRMED=1` | 利用条件を確認した後の明示的な有効化 |
 | `AUTO_MASTER_VERSION` | 許可した個人用マスターの40桁の版。版の切替後は隔離状態を確認し、許可版を更新するまで実行しない |
-| `AI_MODEL`, `AI_BUDGET_YEN` | 使用する Gemini モデルと、グラウンディングおよび手動解析を合算した累積上限（円）。日次リセットなし |
+| `AI_MODEL`, `AI_BUDGET_YEN` | 使用する Gemini モデルと、グラウンディングおよび手動解析を合算した累積上限（正の整数円、または明示的な `unlimited`）。日次リセットなし |
 | `AI_INPUT_YEN_PER_MILLION`, `AI_OUTPUT_YEN_PER_MILLION` | 100万トークンあたりの入力・出力単価上限（円・正の整数） |
 | `AI_MAX_INPUT_TOKENS`, `AI_MAX_OUTPUT_TOKENS`, `AI_TOOL_YEN` | 既定の入力・出力トークン上限とツール固定費上限（円・0以上の整数）。手動 URL Context を使う場合、`AI_MAX_INPUT_TOKENS` はモデル入力上限以上に設定する |
 | `AUTO_MAX_INPUT_TOKENS`, `AUTO_MAX_OUTPUT_TOKENS`, `AUTO_GROUNDING_YEN` | （任意）グラウンディング専用の入力・出力トークン上限と1回あたりの検索グラウンディング単価上限（円）。未指定時はそれぞれ `AI_MAX_INPUT_TOKENS`・`AI_MAX_OUTPUT_TOKENS`・`AI_TOOL_YEN` を使用。URL Context 用の100万トークン上限と分離して現実的な上限を予約できる |
@@ -62,3 +62,14 @@ API障害・検索サジェスト欠落/不正・途中の予算不足・残高�
 ## ローカル検証
 
 `npm test` および `npm run test:cloud` は非公開ワーカー、Google 検索グラウンディングの模擬応答、検索サジェストの検証、Firestore の模擬トランザクション、配信 API と編成計算を通して確認する。実際の有効化には #8 での実測と利用条件確認が別途必要。
+
+### 累積上限の切替と利用量の照合（#53・#8）
+
+1. #8 の実接続前に「攻略情報」で累積予約額を控え、受付を停止して処理中のジョブの完了を待つ。両サービスの環境設定を GitHub Actions のリリース手順で合わせる。正の整数（例 `AI_BUDGET_YEN=100`）は有限、完全一致の `AI_BUDGET_YEN=unlimited` だけが累積上限なし。未設定・0・不正値では外部解析を有効にできない。
+2. モデル・単価・トークン上限・対象ホスト・利用条件を確認し、手動解析には `AI_ENABLED=1` を設定する。自動検索の有効化は別途判断する。両サービスの版と画面の設定表示を照合する。受付時とワーカーの予算が違う未処理分は設定変更として停止する。既に実行中の旧ワーカーは旧設定で継続しうる。
+3. 1件だけ実行し、予約額と [Gemini の usageMetadata](https://ai.google.dev/api/generate-content) の入力（ツールを含む）・出力（思考を含む）、設定単価とツール費による換算額、事業者の請求を別々に照合する。単価換算は請求額を保証しない。過去に記録がない利用量は合計に含まれない。HTTP 402 の生成拒否だけ予約解除し、429・タイムアウト・請求不明では予約を維持する。請求不明は再送しない。
+4. 切り戻し時も受付停止・完了確認後に両サービスを有限額に戻す。台帳は削除しない。累積予約額が上限以上なら新規生成は停止する。緊急停止には両方で `AI_ENABLED=0` と `AUTO_ENABLED=0` を使う。
+
+`analysisBudgets/gemini` と配下の予約に集計する。#50・#51 の呼び出し側は予約キーごとに `ledger.record(key, usage)` で実測した `tavilyCredits`、`youtubeQuota`、明示された `freeTierExceeded` を渡す。無料枠超過の累積表示は過去に超過した記録を示す。確認できた請求だけ同じキーで `confirmedYen` を追記する。未確認の請求を0円にしない。各値は同じキーで再送しても加算されず、異なる値への上書きは拒否される。これらの検索API接続と請求明細の自動取込は未実装。
+
+現在の `.github/workflows/deploy.yml` はイメージのみ更新し、既存の環境設定を維持する。設定を切り替える場合は別の設定変更PRで、同ファイルの両サービス共通の `gcloud run services update` に `--update-env-vars=AI_BUDGET_YEN=unlimited` を追加する。有限額に戻す場合は同じ引数を `--update-env-vars=AI_BUDGET_YEN=100` などに置き換える。引数の削除だけでは以前の値に戻らない。停止も同様に `--update-env-vars=AI_ENABLED=0,AUTO_ENABLED=0` を使う。各段階で main の Actions 完了後に両サービスのイメージと設定値を確認する。秘密鍵はPRに記載しない。
