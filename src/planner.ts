@@ -1,5 +1,5 @@
 import { cardFor, catalog, eligible, forIdol, personal, idolFor, inRange, version, type Change, type Goal } from "./catalog.ts";
-import { deckClaims, correction } from "./knowledge.ts";
+import { applicability, deckClaims, correction } from "./knowledge.ts";
 import { extraEffects, growthGain, scoring, secondNormalValue, secondSpMultiplier, secondSpRateGain, spMultiplier, validScenario } from "./scenario.ts";
 import { bestTeams, rawUtility, scoreDifference } from "./partial.ts";
 import type { Input } from "./profile.ts";
@@ -248,9 +248,11 @@ export function search(input: Input): Result {
         r.partner && r.status === "approved" && r.modeId === "hif" && r.goal === input.goal &&
         (r.planId === "any" || r.planId === idol.plan) && (r.idolId === undefined || r.idolId === idolId) &&
         (r.minTraining === undefined || training >= r.minTraining) &&
-        (r.minAwakening === undefined || awakening >= r.minAwakening)
+        (r.minAwakening === undefined || awakening >= r.minAwakening) &&
+        applicability(r, input).applies
           ? [r.cardId,r.partner.cardId] : []));
-    const maxPairBonus = input.knowledge?.rules.filter(r => r.status === "approved" && r.direction === "recommend").length ?? 0;
+    const maxPairBonus = input.knowledge?.rules.filter(r =>
+      r.status === "approved" && r.direction === "recommend" && applicability(r, input).applies).length ?? 0;
     const pairs = pairIds.size ? {
       members: pairIds,
       score: (ids: string[], helper: string) => correction(input,deckClaims(input,[...fixed,...ids],helper)),

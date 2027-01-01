@@ -1,7 +1,7 @@
 import { catalog, idolFor, version, type Goal } from "./catalog.ts";
 import type { Input } from "./profile.ts";
 
-import { validConditions, type Requirement, type Conditions } from "./conditions.ts";
+import { producerFields, validProducer, validConditions, type Requirement, type Conditions } from "./conditions.ts";
 
 export type Rule = Conditions & {
   modeId: "hif"; planId: string; goal: Goal; slot: "owned" | "helper"; cardId: string;
@@ -20,7 +20,7 @@ function safeSource(raw: unknown) {
   } catch { return false; }
 }
 
-const allowedRuleKeys = new Set(["modeId","planId","goal","slot","cardId","minLevel","minLimitBreak",
+const allowedRuleKeys = new Set([...producerFields,"modeId","planId","goal","slot","cardId","minLevel","minLimitBreak",
   "idolId","minAwakening","minTraining","partner","direction","reason","title","url","position",
   "sourceId","status","checkedAt"]);
 const allowedPartnerKeys = new Set(["cardId","slot","minLevel","minLimitBreak"]);
@@ -41,12 +41,38 @@ export function validKnowledge(data: Knowledge) {
     });
 }
 
+type Producer = { producerLevel?: number; memoryRental?: string };
+export function applicability(rule: Rule, {producerLevel, memoryRental}: Producer) {
+  if (!validProducer(rule)) return {status:"条件不明", reason:"PLv条件の入力を確認してください", applies:false};
+  const {minPLv, rentalPLv, unlockName, authorPLv} = rule;
+  if (minPLv===undefined) return authorPLv===undefined
+    ? {status:"適用可", reason:"PLv指定なし", applies:true}
+    : {status:"条件不明", reason:"投稿者の実践PLvのみで最低条件は不明", applies:false};
+  if (rule.targetMaster!==version)
+    return {status:"条件不明", reason:"対象版が異なるため再確認が必要", applies:false};
+  if (producerLevel===undefined)
+    return {status:"条件不明", reason:"プロフィールのPLvが未設定", applies:false};
+  if (typeof producerLevel!=="number" || !Number.isSafeInteger(producerLevel) || producerLevel<1)
+    return {status:"条件不明", reason:"プロフィールのPLvが不正", applies:false};
+  if (producerLevel>=minPLv)
+    return {status:"適用可", reason:"PLv"+minPLv+"以上", applies:true};
+  if (rentalPLv!==undefined && producerLevel>=rentalPLv && unlockName) {
+    const rented = typeof memoryRental==="string" &&
+      memoryRental.normalize("NFKC").trim()===unlockName.normalize("NFKC").trim();
+    return {status:"条件付き", reason:unlockName+"のメモリーレンタル"+(rented ? "を指定済み" : "が必要"), applies:rented};
+  }
+  return {status:"対象外",
+    reason:rentalPLv!==undefined ? "PLv"+minPLv+"未満（メモリーレンタル時もPLv"+rentalPLv+"未満）" : "PLv"+minPLv+"未満",
+    applies:false};
+}
+
 function legacyClaims(input: Input, id: string, slot: Rule["slot"], level: number): Claim[] {
   if (!input.knowledge || input.knowledge.master !== version) return [];
   const groups = new Map<string,Rule[]>();
   for (const rule of input.knowledge.rules) {
     if (rule.status !== "approved" || rule.modeId !== "hif" || rule.goal !== input.goal ||
-        rule.planId !== idolFor(input.idolId).plan || rule.slot !== slot || rule.cardId !== id || rule.minLevel > level) continue;
+        rule.planId !== idolFor(input.idolId).plan || rule.slot !== slot || rule.cardId !== id || rule.minLevel > level ||
+        (rule.idolId!==undefined && rule.idolId!==input.idolId) || !applicability(rule,input).applies) continue;
     const key = rule.reason.normalize("NFKC").replace(/\s/g,"");
     if (!groups.has(key)) groups.set(key,[]);
     groups.get(key)!.push(rule);
@@ -86,7 +112,7 @@ export function deckClaims(input: Input, ids: string[], helper?: string): Claim[
         (rule.idolId !== undefined && rule.idolId !== input.idolId) ||
         (rule.minTraining !== undefined && (input.training ?? -1) < rule.minTraining) ||
         (rule.minAwakening !== undefined && (input.awakening ?? -1) < rule.minAwakening) ||
-        !matches(input,rule,ids,helper) || (rule.partner && !matches(input,rule.partner,ids,helper))) continue;
+        !matches(input,rule,ids,helper) || !applicability(rule,input).applies || (rule.partner && !matches(input,rule.partner,ids,helper))) continue;
     const terms = [requirementKey(rule)];
     if (rule.partner) terms.push(requirementKey(rule.partner));
     const key = JSON.stringify([terms.sort(),rule.idolId,rule.minTraining,rule.minAwakening]);
@@ -110,6 +136,24 @@ export function deckClaims(input: Input, ids: string[], helper?: string): Claim[
       claims.push({rule:sources[0],sources,delta:rule.direction === "recommend" ? 1 : -1});
   }
   return claims;
+}
+
+export function withheldRules(input: Input, ids: string[], helper?: string) {
+  if (!input.knowledge || input.knowledge.master !== version) return [];
+  const plan = idolFor(input.idolId).plan;
+  const held: { rule: Rule; result: ReturnType<typeof applicability> }[] = [];
+  for (const rule of input.knowledge.rules) {
+    if (rule.status !== "approved" || rule.modeId !== "hif" || rule.goal !== input.goal ||
+        (input.legacy ? rule.planId !== plan : rule.planId !== "any" && rule.planId !== plan) ||
+        (rule.idolId !== undefined && rule.idolId !== input.idolId)) continue;
+    if (!input.legacy && (
+        (rule.minTraining !== undefined && (input.training ?? -1) < rule.minTraining) ||
+        (rule.minAwakening !== undefined && (input.awakening ?? -1) < rule.minAwakening))) continue;
+    if (!matches(input, rule, ids, helper) || (!input.legacy && rule.partner && !matches(input, rule.partner, ids, helper))) continue;
+    const result = applicability(rule, input);
+    if (!result.applies) held.push({ rule, result });
+  }
+  return held;
 }
 
 export function correction(input: Input, claims: Claim[]) {

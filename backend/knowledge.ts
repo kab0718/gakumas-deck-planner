@@ -1,4 +1,4 @@
-import { validConditions } from "../src/conditions.ts";
+import { producerFields, validConditions, validProducer } from "../src/conditions.ts";
 import type { Rule } from "../src/knowledge.ts";
 
 type Memo = Omit<Rule,"status"|"checkedAt"|"sourceId">;
@@ -89,6 +89,8 @@ const text = (v:unknown,max=500) => typeof v==="string" && v.trim().length>0 && 
 export function problem(rule:Memo,m:Master) {
   if (!Object.hasOwn(m.cards,rule.cardId) || (rule.partner && !Object.hasOwn(m.cards,rule.partner.cardId)))
     return ["unknown_card","未登録のカードです"];
+  if (!validProducer(rule))
+    return ["invalid_input","PLv・解放対象・メモリーレンタル条件が不正です"];
   if (rule.modeId!=="hif" || !goalOK(rule.goal) ||
       !["recommend","caution"].includes(rule.direction) ||
       !validConditions(rule,{card:id=>m.cards[id],idol:id=>m.idols[id]}))
@@ -96,7 +98,7 @@ export function problem(rule:Memo,m:Master) {
   if (![rule.title,rule.position,rule.reason].every(v=>text(v)) || !canonical(rule.url))
     return ["invalid_input","出典と根拠を確認してください"];
 }
-const ruleFields = new Set(["url","title","position","reason","modeId","goal","planId","slot","cardId",
+const ruleFields = new Set([...producerFields,"url","title","position","reason","modeId","goal","planId","slot","cardId",
   "minLevel","direction","minTraining","minAwakening","idolId","minLimitBreak","partner"]);
 const partnerFields = new Set(["cardId","slot","minLevel","minLimitBreak"]);
 function clean(input:unknown):Memo {
@@ -152,7 +154,14 @@ export function overlaps(a:Memo,b:Memo) {
 export function recommendationKey(rule:Memo) {
   const terms=[rule,...(rule.partner ? [rule.partner]:[])].map(r=>
     JSON.stringify([r.cardId,r.slot,r.minLevel,r.minLimitBreak])).sort();
-  return JSON.stringify([rule.goal,rule.planId,rule.idolId,rule.minTraining,rule.minAwakening,terms,rule.direction]);
+  // Preserve persisted exclusion keys for recommendations without PLv conditions.
+  const key:(string|number|null|undefined|string[])[]=[rule.goal,rule.planId,rule.idolId,rule.minTraining,rule.minAwakening,terms,rule.direction];
+  if (rule.minPLv!==undefined) {
+    key.push(rule.minPLv,rule.unlockKind,rule.unlockName?.normalize("NFKC").trim(),rule.rentalPLv,rule.targetMaster);
+  } else if (rule.authorPLv!==undefined) {
+    key.push(null,rule.authorPLv);
+  }
+  return JSON.stringify(key);
 }
 export function publishEdition(data:Records,rules:Rule[],automatic:string[]) {
   if (!data.editions.length) data.editions.push({id:++data.sequence,created_at:now(),rules:[]});

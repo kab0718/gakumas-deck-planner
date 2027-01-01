@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { cardFor, goals, idolFor, personal, displayName, forIdol, type Change } from "./catalog.ts";
 import type { Requirement } from "./conditions.ts";
-import type { Knowledge } from "./knowledge.ts";
+import { applicability, withheldRules, type Knowledge } from "./knowledge.ts";
 import { errors, type Deck, type Result } from "./planner.ts";
-import { toInput, type Profile, type Selection } from "./profile.ts";
+import { toInput, type Input, type Profile, type Selection } from "./profile.ts";
 import { Cover, HelperBreakOptions, Level } from "./ui.tsx";
 
 const isPercentAxis = (axis: string) => axis === "SP補正" || axis === "レッスンボーナス";
@@ -20,8 +20,9 @@ function condition(r: Requirement) {
     (r.minLimitBreak === undefined ? "" : "・"+r.minLimitBreak+"凸以上");
 }
 
-function Breakdown({ deck, selection }: { deck: Deck; selection: Selection }) {
+function Breakdown({ deck, input, selection }: { deck: Deck; input: Input; selection: Selection }) {
   const { axes, targets, weights } = deck;
+  const withheld = withheldRules(input, deck.own.map(c => c.id), deck.helper.id);
   return <details>
     <summary>採点内訳と解放条件</summary>
     <table>
@@ -31,14 +32,28 @@ function Breakdown({ deck, selection }: { deck: Deck; selection: Selection }) {
         <td>{points(deck.points[i])} / {weights[i]}</td></tr>)}</tbody>
     </table>
     <p>基本点 {points(deck.basic)}点 ・ 攻略補正 {deck.bonus > 0 ? "+" : ""}{deck.bonus}点 ・ 目標を超えた分は加点しません。</p>
-    {deck.claims.map(({sources,delta,rule},i) => <div key={i} className="attribution">
-      <b>{displayName(rule.cardId)}　{delta ? (delta > 0 ? "+1点" : "−1点") : "矛盾のため保留"}</b>　{rule.reason}
+    {deck.claims.map(({sources,delta,rule},i) => {
+      const plv = rule.minPLv !== undefined ? applicability(rule, input) : undefined;
+      return <div key={i} className="attribution">
+        <b>{displayName(rule.cardId)}　{delta ? (delta > 0 ? "+1点" : "−1点") : "矛盾のため保留"}</b>　{rule.reason}
+        <small>{condition(rule)}{rule.partner && " ＋ "+condition(rule.partner)}
+          {rule.idolId && " ・ "+idolFor(rule.idolId).title}
+          {rule.minTraining !== undefined && " ・ 特訓"+rule.minTraining+"以上"}
+          {rule.minAwakening !== undefined && " ・ 才能開花"+rule.minAwakening+"以上"}
+          {plv && " ・ PLv判定 "+plv.status+"（"+plv.reason+"）"}</small>
+        {sources.map(source => <a href={source.sourceId} key={source.sourceId} target="_blank" rel="noreferrer">
+          {source.title} ・ {source.position} ・ {delta ? condition(source) : (source.direction==="caution" ? "注意" : "推奨")+"　"+source.reason}</a>)}
+      </div>;
+    })}
+    {withheld.map(({rule,result},i) => <div key={"held-"+i} className="attribution">
+      <b>{displayName(rule.cardId)}　補正なし（PLv判定: {result.status}）</b>　{result.reason}
       <small>{condition(rule)}{rule.partner && " ＋ "+condition(rule.partner)}
         {rule.idolId && " ・ "+idolFor(rule.idolId).title}
         {rule.minTraining !== undefined && " ・ 特訓"+rule.minTraining+"以上"}
-        {rule.minAwakening !== undefined && " ・ 才能開花"+rule.minAwakening+"以上"}</small>
-      {sources.map(source => <a href={source.sourceId} key={source.sourceId} target="_blank" rel="noreferrer">
-        {source.title} ・ {source.position} ・ {delta ? condition(source) : (source.direction==="caution" ? "注意" : "推奨")+"　"+source.reason}</a>)}
+        {rule.minAwakening !== undefined && " ・ 才能開花"+rule.minAwakening+"以上"}
+        {rule.authorPLv !== undefined && " ・ 投稿者PLv"+rule.authorPLv}
+        {rule.minPLv !== undefined && " ・ "+(rule.unlockName ? rule.unlockName+" " : "")+"最低PLv"+rule.minPLv+(rule.rentalPLv !== undefined ? "（レンタル時 PLv"+rule.rentalPLv+"）" : "")}</small>
+      <a href={rule.sourceId} target="_blank" rel="noreferrer">{rule.title} ・ {rule.position} ・ {rule.reason}</a>
     </div>)}
     <p>特訓・才能開花の効果　{[...deck.training,...deck.awakening].map(([n,,v]) =>
       n+"段階 "+v.map((amount,i) => amount && axes[i]+" +"+value(amount,axes[i])).filter(Boolean).join("・")).join(" / ") || "未解放"}</p>
@@ -132,7 +147,8 @@ export function Results({ profile, knowledge, select, edit }: Props) {
     <div className="heading"><h2>{helperOnly ? "この5枚に合う助っ人" : "おすすめ編成"}</h2>
       {result && <small>{result.count.toLocaleString("ja-JP")}通りを比較</small>}</div>
     <p className="context">{idol.person}「{idol.title}」・ 特訓{input.training ?? "未設定"} ・
-      {input.awakening === null ? " 凸未設定" : " "+input.awakening+"凸"} ・ {goals[s.goal]}</p>
+      {input.awakening === null ? " 凸未設定" : " "+input.awakening+"凸"} ・ PLv {input.producerLevel ?? "未設定"}
+      {input.memoryRental?.trim() && " ・ メモリーレンタル: "+input.memoryRental.trim()} ・ {goals[s.goal]}</p>
     {personal && <p className="partial-note"><b>部分評価 ・ {idol.focus.split("主力 ")[1]}</b>　{s.scenario ? (s.goal === "qualifier_stable" ? "主力加算・SP補正・体力支援・選抜リソース（Pポイント/割引）をH.I.F頻出行動とプラン相性込みで試算。固有Pアイテム/カードは攻略ルール、イベント強化倍率は実機確認待ちです。" : "主力加算・SP補正・体力支援・第2属性をH.I.F頻出行動とプラン相性込みで試算（選抜限定Pポイント/割引は非計上）。固有Pアイテム/カードは攻略ルール、イベント強化倍率は実機確認待ちです。") : (s.goal === "qualifier_stable" ? "SP終了時・SP補正・レッスンボーナス・選抜リソース（Pポイント/割引）を評価。体力・行動・プラン相性は「行動・体力を含む」で試算できます。" : "SP終了時・SP補正・レッスンボーナス・第2属性を評価（選抜限定Pポイント/割引は非計上）。行動・プラン相性は「行動・体力を含む」で試算できます。")}</p>}
     {!current && <p role="status">再計算中… <button onClick={() => {
       worker.current?.terminate();
@@ -177,7 +193,7 @@ export function Results({ profile, knowledge, select, edit }: Props) {
             <small>{i ? "1位比 "+(deck.gap ? "−"+points(-deck.gap) : "±0")+"点" : "適性点"}</small></div>
         </div>
         <div className="actions">
-          <Breakdown deck={deck} selection={s}/>
+          <Breakdown deck={deck} input={input} selection={s}/>
           {helperOnly && <HelperBreakOptions id={helper.id} level={helper.level} selection={s} select={select}/>}
           {helperOnly ? <>
             <button className="link" onClick={() => select({ helperId: null, excludeHelpers: [...s.excludeHelpers,helper.id] })}>借りられない</button>

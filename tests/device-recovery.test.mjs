@@ -30,12 +30,15 @@ test("same version round trip and explicit old version without ID changes",()=>{
 test("migrate all references before previewing, reject collisions and invalid inputs",()=>{
   const old=structuredClone(input), s=old.lastSelection;
   old.masterVersion=fromVersion;
+  old.producerLevel=64;
   old.owned.old={level:1,limitBreak:0};
   delete old.owned.A;
   old.idolStates={oldIdol:{training:1,awakening:1}};
   Object.assign(s,{idolId:"oldIdol",helperId:"helper",helperLevels:{helper:1},helperBreaks:{helper:1},
+    memoryRental:"夢色リップ",
     fixed:["old"],comparedTeam:["old","B","C","D","E"],excludeOwned:["F"],excludeHelpers:["helper"]});
   const result=parse(old).profile;
+  assert.equal(result.producerLevel,64);
   assert.deepEqual(result.owned.A,{level:1,limitBreak:0});
   assert.deepEqual(result.idolStates,{[meta.aliases.oldIdol]:{training:1,awakening:1}});
   assert.deepEqual(result.lastSelection,{...s,idolId:meta.aliases.oldIdol,helperId:"H1",helperLevels:{H1:1},

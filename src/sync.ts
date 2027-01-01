@@ -1,6 +1,6 @@
 import type { Owned, Profile, Stages } from "./profile.ts";
 
-export type Value = Pick<Owned,"level"|"limitBreak"> | Stages | null;
+export type Value = { producerLevel:number } | Pick<Owned,"level"|"limitBreak"> | Stages | null;
 export type Row = { version:number; value:Value };
 export type Snapshot = Record<string,Row>;
 export type Change = { key:string; base:number; value:Value };
@@ -8,11 +8,13 @@ export type Conflict = { key:string; local:Value; remote:Row };
 
 export function same(a:Value,b:Value) {
   if (!a || !b) return a===b;
+  if ("producerLevel" in a) return "producerLevel" in b && a.producerLevel===b.producerLevel;
   if ("level" in a) return "level" in b && a.level===b.level && a.limitBreak===b.limitBreak;
   return "training" in b && a.training===b.training && a.awakening===b.awakening;
 }
 export function values(p:Profile) {
   const rows:Record<string,Value>={};
+  if (p.producerLevel!==undefined) rows["profile:producerLevel"]={producerLevel:p.producerLevel};
   for (const [id,{level,limitBreak}] of Object.entries(p.owned))
     rows["card:"+id]=limitBreak===undefined ? {level}:{level,limitBreak};
   for (const [id,{training,awakening}] of Object.entries(p.idolStates))
@@ -38,7 +40,10 @@ export function merge(p:Profile,receive:Record<string,Value>):Profile {
   const selection=next.lastSelection;
   for (const [key,v] of Object.entries(receive)) {
     const [kind,id]=key.split(":");
-    if (kind==="card") {
+    if (key==="profile:producerLevel" && (!v || "producerLevel" in v)) {
+      if (v) next.producerLevel=v.producerLevel;
+      else delete next.producerLevel;
+    } else if (kind==="card") {
       if (v && "level" in v) next.owned[id]={...v};
       else if (!v) {
         delete next.owned[id];

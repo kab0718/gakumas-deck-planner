@@ -7,6 +7,7 @@ export const storageKey = "gakumas.hif.profile.v1";
 export type Owned = { level: number; limitBreak?: number; updatedAt?: string };
 export type Stages = { training: number | null; awakening: number | null };
 export type Selection = {
+  memoryRental?: string;
   idolId: string;
   goal: Goal;
   fixed: string[];
@@ -20,6 +21,7 @@ export type Selection = {
   scenario?: Scenario;
 };
 export type Profile = {
+  producerLevel?: number;
   knowledgeKey?: string;
   schemaVersion: 1;
   masterVersion: string;
@@ -56,6 +58,10 @@ export function validate(value: unknown): asserts value is Profile {
   if (value.knowledgeKey !== undefined && (typeof value.knowledgeKey !== "string" ||
       !/^[0-9a-f-]{36}$/.test(value.knowledgeKey))) throw Error("攻略情報の参照が不正です。");
   const s = value.lastSelection;
+  if (value.producerLevel !== undefined && !inRange(value.producerLevel,1,Number.MAX_SAFE_INTEGER))
+    throw Error("PLvが不正です。");
+  if (s.memoryRental !== undefined && (typeof s.memoryRental !== "string" || s.memoryRental.length > 100))
+    throw Error("メモリーレンタルが不正です。");
   if (s.scenario !== undefined && (!personal || !validScenario(s.scenario))) throw Error("試算条件が不正です。");
   if (s.helperBreaks !== undefined && (!record(s.helperBreaks) ||
       !Object.entries(s.helperBreaks).every(([id,n]) => catalog.has(id) && inRange(n,0,4))))
@@ -89,6 +95,14 @@ export function validate(value: unknown): asserts value is Profile {
       (personal && s.samplePool) || typeof s.samplePool !== "boolean" || !record(s.helperLevels) ||
       !Object.entries(s.helperLevels).every(([id, lv]) => catalog.has(id) && inRange(lv, 1, cardFor(id).caps[helperBreaks?.[id] ?? 4])))
     throw Error("編成条件に不明なID、重複、または不正な値があります。");
+}
+
+export function parseProducerLevel(raw: string): number | undefined | null {
+  const normalized = raw.normalize("NFKC").trim();
+  if (!normalized) return undefined;
+  if (!/^\d+$/.test(normalized)) return null;
+  const value = Number(normalized);
+  return Number.isSafeInteger(value) && value >= 1 ? value : null;
 }
 
 export function decode(json: string): Profile {
@@ -133,9 +147,11 @@ export function helperBreakChange(selection: Selection, id: string, level: numbe
 
 export function toInput(profile: Profile, knowledge?: Knowledge) {
   const { idolId, goal, fixed, excludeHelpers, excludeOwned, helperId, helperLevels, samplePool } = profile.lastSelection;
+  const { training, awakening } = profile.idolStates[idolId];
   const pool = cards.filter(card => helperId ? card.id === helperId : !samplePool || ["H1","H2","H3"].includes(card.id));
   return {
-    idolId, goal, knowledge, scenario: profile.lastSelection.scenario, ...profile.idolStates[idolId], fixed: profile.lastSelection.comparedTeam ?? fixed, excludeOwned, excludeHelpers, helperId,
+    producerLevel: profile.producerLevel, memoryRental: profile.lastSelection.memoryRental,
+    idolId, goal, knowledge, scenario: profile.lastSelection.scenario, training, awakening, fixed: profile.lastSelection.comparedTeam ?? fixed, excludeOwned, excludeHelpers, helperId,
     ownedBreaks: Object.fromEntries(Object.entries(profile.owned).map(([id,item]) => [id,item.limitBreak])),
     helperBreaks: profile.lastSelection.helperBreaks,
     owned: Object.fromEntries(Object.entries(profile.owned).map(([id, item]) => [id, item.level])),

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { idols, cards, cardFor, goals, idolFor, plans, version, type Goal } from "./catalog.ts";
-import { validKnowledge, type Knowledge, type Rule } from "./knowledge.ts";
+import { applicability, validKnowledge, type Knowledge, type Rule } from "./knowledge.ts";
 import { suggestionSrcDoc, validSearchSuggestion } from "./groundingSuggestion.ts";
 import { inProgress, type RefreshRun, type RefreshState } from "./knowledgeRefresh.ts";
 import type { Selection } from "./profile.ts";
@@ -47,7 +47,7 @@ type State = Knowledge & {
   otherMasters?: OtherMaster[];
   publishedAt?: string;
 };
-type Props = { refreshState?:RefreshState; startRefresh:()=>void; checkRefresh:()=>void; current?: Knowledge; selection: Selection; apply: (data: Knowledge) => Promise<void> };
+type Props = { producerLevel?:number; refreshState?:RefreshState; startRefresh:()=>void; checkRefresh:()=>void; current?: Knowledge; selection: Selection; apply: (data: Knowledge) => Promise<void> };
 
 const date = (stamp: string) => new Date(stamp).toLocaleString("ja-JP");
 const stale = (stamp?: string) => !!stamp && Date.now() - Date.parse(stamp) > 30 * 86400000;
@@ -86,7 +86,11 @@ async function request(route = "", body?: object) {
   return response.json();
 }
 
-function Citation({ rule }: { rule: Rule }) {
+const unlockKindLabel = (kind?: string) => kind === "skill" ? "スキルカード" : kind === "drink" ? "Pドリンク" : kind;
+
+function Citation({ rule, producerLevel, memoryRental }: { rule: Rule; producerLevel?:number; memoryRental?:string }) {
+  const result = applicability(rule,{producerLevel,memoryRental});
+  const hasPLvFields = [rule.minPLv,rule.unlockKind,rule.unlockName,rule.rentalPLv,rule.targetMaster].some(v=>v!==undefined);
   return <div className="citation">
     <b>{cardFor(rule.cardId)?.name ?? "不明なカード"} Lv{rule.minLevel}〜　{rule.direction === "recommend" ? "推奨 +1" : "注意 −1"}</b>
     <small>{plans[rule.planId] ?? rule.planId} ・ {goals[rule.goal] ?? rule.goal} ・ {rule.slot === "helper" ? "助っ人" : "自前"}</small>
@@ -96,6 +100,16 @@ function Citation({ rule }: { rule: Rule }) {
     {rule.minLimitBreak !== undefined && <small>上限解放 {rule.minLimitBreak}以上</small>}
     {rule.partner && <small>相方　{rule.partner.slot === "helper" ? "助っ人" : "自前"} {cardFor(rule.partner.cardId)?.name ?? rule.partner.cardId}
      　Lv{rule.partner.minLevel}以上 {rule.partner.minLimitBreak !== undefined && rule.partner.minLimitBreak+"凸以上"}</small>}
+    {rule.authorPLv!==undefined && <small>投稿者の実践 PLv{rule.authorPLv}</small>}
+    {hasPLvFields && (() => {
+      const detail = [unlockKindLabel(rule.unlockKind), rule.unlockName, rule.minPLv!==undefined ? "最低PLv"+rule.minPLv : undefined].filter(Boolean).join(" ") +
+        (rule.rentalPLv!==undefined ? "（メモリーレンタル時 PLv"+rule.rentalPLv+"）" : "");
+      return <small>
+        {detail}
+        {rule.targetMaster && <span title={rule.targetMaster}>{detail ? " ・ " : ""}対象版 {rule.targetMaster.slice(0,12)}</span>}
+      </small>;
+    })()}
+    <small>PLv判定　{result.status} ・ {result.reason}{!result.applies && "（補正なし）"}</small>
     <p>{rule.reason}</p>
     <small>{rule.sourceId ? <a href={rule.sourceId} target="_blank" rel="noreferrer">{rule.title}</a> : rule.title} ・ {rule.position}</small>
     {rule.sourceId && <small>{rule.sourceId}</small>}
@@ -112,7 +126,7 @@ function refreshLabel(run:RefreshRun) {
   return (labels[run.status] ?? run.status)+(run.reason ? " ・ "+(errorKindLabel[run.reason] ?? run.reason) : "");
 }
 
-export function KnowledgePanel({ current, selection, apply, refreshState, startRefresh, checkRefresh }: Props) {
+export function KnowledgePanel({ producerLevel, current, selection, apply, refreshState, startRefresh, checkRefresh }: Props) {
   const [data, setData] = useState<State>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -121,6 +135,8 @@ export function KnowledgePanel({ current, selection, apply, refreshState, startR
   const [slot, setSlot] = useState<"helper" | "owned">("helper");
   const [partnerId, setPartnerId] = useState("");
   const [partnerSlot, setPartnerSlot] = useState<"owned" | "helper">("owned");
+  const [minPLvInput, setMinPLvInput] = useState("");
+  const [unlockKind, setUnlockKind] = useState("");
   const [message, setMessage] = useState("");
   const [removeId,setRemoveId]=useState("");
   const [selectedSources, setSelectedSources] = useState<number[]>([]);
@@ -335,8 +351,12 @@ export function KnowledgePanel({ current, selection, apply, refreshState, startR
           e.preventDefault();
           const form = e.currentTarget;
           const fields = Object.fromEntries(new FormData(form));
-          const { partnerId,partnerSlot,partnerLevel,partnerBreak,idolId,minAwakening,minTraining,minLimitBreak,...basic } = fields;
+          const { authorPLv,minPLv,rentalPLv,unlockKind,unlockName,partnerId,partnerSlot,partnerLevel,partnerBreak,idolId,minAwakening,minTraining,minLimitBreak,...basic } = fields;
           const rule = { ...basic, modeId:"hif", minLevel:Number(fields.minLevel),
+            authorPLv:authorPLv ? Number(authorPLv):undefined,
+            minPLv:minPLv ? Number(minPLv):undefined, targetMaster:minPLv ? version:undefined,
+            rentalPLv:unlockKind==="skill" && rentalPLv ? Number(rentalPLv):undefined,
+            unlockKind:unlockKind || undefined, unlockName:unlockKind ? String(unlockName ?? "").trim() || undefined : undefined,
             idolId:idolId || undefined, minAwakening:minAwakening ? Number(minAwakening):undefined,
             minTraining:minTraining ? Number(minTraining):undefined,
             minLimitBreak:minLimitBreak ? Number(minLimitBreak):undefined,
@@ -348,6 +368,8 @@ export function KnowledgePanel({ current, selection, apply, refreshState, startR
             form.reset();
             setPartnerId("");
             setPartnerSlot("owned");
+            setMinPLvInput("");
+            setUnlockKind("");
             requestId.current = crypto.randomUUID();
           });
         }}>
@@ -373,10 +395,24 @@ export function KnowledgePanel({ current, selection, apply, refreshState, startR
             }}><option value="helper">助っ人</option><option value="owned">自前</option></select></label>
           </div>
           {(cloud || import.meta.env.MODE === "rehearsal") && <details>
-            <summary>育成段階と相方の条件（任意）</summary>
+            <summary>PLv・育成段階と相方の条件（任意）</summary>
             <label>Pアイドル<select name="idolId"><option value="">指定なし</option>
               {idols.filter(i=>i.plan===plan).map(i=><option key={i.id} value={i.id}>{i.person}「{i.title}」</option>)}
             </select></label>
+            <small title={version}>PLv条件の根拠を参照位置と理由に記入してください。対象版は {version.slice(0,12)} です。</small>
+            <label>投稿者の実践PLv<input type="number" name="authorPLv" min={1}/></label>
+            <label>攻略に必要な最低PLv<input type="number" name="minPLv" min={1} value={minPLvInput}
+              required={!!unlockKind} onChange={e => setMinPLvInput(e.target.value)}/></label>
+            <label>解放対象<select name="unlockKind" value={unlockKind} onChange={e => setUnlockKind(e.target.value)}><option value="">指定なし</option>
+              <option value="skill">スキルカード</option><option value="drink">Pドリンク</option>
+            </select></label>
+            <label>解放対象の名前<input name="unlockName" maxLength={100} pattern=".*\S.*" disabled={!unlockKind} required={!!unlockKind}/></label>
+            {(() => {
+              const minPLvNum = Number(minPLvInput);
+              const canRent = unlockKind === "skill" && Number.isSafeInteger(minPLvNum) && minPLvNum > 1;
+              return <label>メモリーレンタル時の最低PLv（スキルカードのみ）<input type="number" name="rentalPLv" min={1}
+                max={canRent ? minPLvNum - 1 : undefined} disabled={!canRent}/></label>;
+            })()}
             <label>最低特訓<input type="number" name="minTraining" min={0} max={7}/></label>
             <label>最低才能開花<input type="number" name="minAwakening" min={0} max={4}/></label>
             <label>最低上限解放<input type="number" name="minLimitBreak" min={0} max={4}/></label>
@@ -447,8 +483,8 @@ export function KnowledgePanel({ current, selection, apply, refreshState, startR
             return <div className="observation" key={item.id}>
               <small>受付 #{item.id}{item.runId ? `（バッチ #${item.runId}）` : ""} ・ {date(item.checkedAt)}</small>
               {!previous && item.status==="pending" && <p>追加候補</p>}
-              {previous && <><p>この出典の登録内容を置き換えます。</p><Citation rule={previous}/><b>変更後</b></>}
-              <Citation rule={item.rule}/>
+              {previous && <><p>この出典の登録内容を置き換えます。</p><Citation producerLevel={producerLevel} memoryRental={selection.memoryRental} rule={previous}/><b>変更後</b></>}
+              <Citation producerLevel={producerLevel} memoryRental={selection.memoryRental} rule={item.rule}/>
               {item.status === "queued" ? <p>検査待ち</p> : item.status === "failed" ?
                 <><p role="alert">{item.errorKind ? `[${errorKindLabel[item.errorKind] ?? item.errorKind}] ` : ""}{item.problem}</p>
                   <div className="inline-actions">
@@ -480,7 +516,7 @@ export function KnowledgePanel({ current, selection, apply, refreshState, startR
             <button disabled={busy} onClick={() => run(() => apply(data))}>この版を端末に保存</button>}
           {!(data ?? current)?.rules.length && <p>攻略補正なしで比較できます。</p>}
           {(data ?? current)?.rules.map(r => <div className="observation" key={r.sourceId}>
-            <Citation rule={r}/>
+            <Citation producerLevel={producerLevel} memoryRental={selection.memoryRental} rule={r}/>
             {data && (cloud && removeId!==r.sourceId ?
               <button disabled={busy} onClick={()=>setRemoveId(r.sourceId)}>削除候補にする</button> :
               <div>{cloud && <button disabled={busy} onClick={()=>setRemoveId("")}>削除を取り消す</button>}
