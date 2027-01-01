@@ -97,6 +97,14 @@ export function validate(value: unknown): asserts value is Profile {
     throw Error("編成条件に不明なID、重複、または不正な値があります。");
 }
 
+export function parseProducerLevel(raw: string): number | undefined | null {
+  const normalized = raw.normalize("NFKC").trim();
+  if (!normalized) return undefined;
+  if (!/^\d+$/.test(normalized)) return null;
+  const value = Number(normalized);
+  return Number.isSafeInteger(value) && value >= 1 ? value : null;
+}
+
 export function decode(json: string): Profile {
   const value: unknown = JSON.parse(json);
   validate(value);

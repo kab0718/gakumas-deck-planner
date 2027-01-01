@@ -86,8 +86,11 @@ async function request(route = "", body?: object) {
   return response.json();
 }
 
+const unlockKindLabel = (kind?: string) => kind === "skill" ? "スキルカード" : kind === "drink" ? "Pドリンク" : kind;
+
 function Citation({ rule, producerLevel, memoryRental }: { rule: Rule; producerLevel?:number; memoryRental?:string }) {
   const result = applicability(rule,{producerLevel,memoryRental});
+  const hasPLvFields = [rule.minPLv,rule.unlockKind,rule.unlockName,rule.rentalPLv,rule.targetMaster].some(v=>v!==undefined);
   return <div className="citation">
     <b>{cardFor(rule.cardId)?.name ?? "不明なカード"} Lv{rule.minLevel}〜　{rule.direction === "recommend" ? "推奨 +1" : "注意 −1"}</b>
     <small>{plans[rule.planId] ?? rule.planId} ・ {goals[rule.goal] ?? rule.goal} ・ {rule.slot === "helper" ? "助っ人" : "自前"}</small>
@@ -98,10 +101,14 @@ function Citation({ rule, producerLevel, memoryRental }: { rule: Rule; producerL
     {rule.partner && <small>相方　{rule.partner.slot === "helper" ? "助っ人" : "自前"} {cardFor(rule.partner.cardId)?.name ?? rule.partner.cardId}
      　Lv{rule.partner.minLevel}以上 {rule.partner.minLimitBreak !== undefined && rule.partner.minLimitBreak+"凸以上"}</small>}
     {rule.authorPLv!==undefined && <small>投稿者の実践 PLv{rule.authorPLv}</small>}
-    {rule.minPLv!==undefined && <small>
-      {rule.unlockKind && (rule.unlockKind==="skill" ? "スキルカード" : "Pドリンク")} {rule.unlockName} 最低PLv{rule.minPLv}
-      {rule.rentalPLv!==undefined && "（メモリーレンタル時 PLv"+rule.rentalPLv+"）"} ・ 対象版 {rule.targetMaster}
-    </small>}
+    {hasPLvFields && (() => {
+      const detail = [unlockKindLabel(rule.unlockKind), rule.unlockName, rule.minPLv!==undefined ? "最低PLv"+rule.minPLv : undefined].filter(Boolean).join(" ") +
+        (rule.rentalPLv!==undefined ? "（メモリーレンタル時 PLv"+rule.rentalPLv+"）" : "");
+      return <small>
+        {detail}
+        {rule.targetMaster && <span title={rule.targetMaster}>{detail ? " ・ " : ""}対象版 {rule.targetMaster.slice(0,12)}</span>}
+      </small>;
+    })()}
     <small>PLv判定　{result.status} ・ {result.reason}{!result.applies && "（補正なし）"}</small>
     <p>{rule.reason}</p>
     <small>{rule.sourceId ? <a href={rule.sourceId} target="_blank" rel="noreferrer">{rule.title}</a> : rule.title} ・ {rule.position}</small>
@@ -128,6 +135,8 @@ export function KnowledgePanel({ producerLevel, current, selection, apply, refre
   const [slot, setSlot] = useState<"helper" | "owned">("helper");
   const [partnerId, setPartnerId] = useState("");
   const [partnerSlot, setPartnerSlot] = useState<"owned" | "helper">("owned");
+  const [minPLvInput, setMinPLvInput] = useState("");
+  const [unlockKind, setUnlockKind] = useState("");
   const [message, setMessage] = useState("");
   const [removeId,setRemoveId]=useState("");
   const [selectedSources, setSelectedSources] = useState<number[]>([]);
@@ -346,8 +355,8 @@ export function KnowledgePanel({ producerLevel, current, selection, apply, refre
           const rule = { ...basic, modeId:"hif", minLevel:Number(fields.minLevel),
             authorPLv:authorPLv ? Number(authorPLv):undefined,
             minPLv:minPLv ? Number(minPLv):undefined, targetMaster:minPLv ? version:undefined,
-            rentalPLv:rentalPLv ? Number(rentalPLv):undefined,
-            unlockKind:unlockKind || undefined, unlockName:String(unlockName ?? "").trim() || undefined,
+            rentalPLv:unlockKind==="skill" && rentalPLv ? Number(rentalPLv):undefined,
+            unlockKind:unlockKind || undefined, unlockName:unlockKind ? String(unlockName ?? "").trim() || undefined : undefined,
             idolId:idolId || undefined, minAwakening:minAwakening ? Number(minAwakening):undefined,
             minTraining:minTraining ? Number(minTraining):undefined,
             minLimitBreak:minLimitBreak ? Number(minLimitBreak):undefined,
@@ -359,6 +368,8 @@ export function KnowledgePanel({ producerLevel, current, selection, apply, refre
             form.reset();
             setPartnerId("");
             setPartnerSlot("owned");
+            setMinPLvInput("");
+            setUnlockKind("");
             requestId.current = crypto.randomUUID();
           });
         }}>
@@ -388,14 +399,20 @@ export function KnowledgePanel({ producerLevel, current, selection, apply, refre
             <label>Pアイドル<select name="idolId"><option value="">指定なし</option>
               {idols.filter(i=>i.plan===plan).map(i=><option key={i.id} value={i.id}>{i.person}「{i.title}」</option>)}
             </select></label>
-            <small>PLv条件の根拠を参照位置と理由に記入してください。対象版は {version} です。</small>
+            <small title={version}>PLv条件の根拠を参照位置と理由に記入してください。対象版は {version.slice(0,12)} です。</small>
             <label>投稿者の実践PLv<input type="number" name="authorPLv" min={1}/></label>
-            <label>攻略に必要な最低PLv<input type="number" name="minPLv" min={1}/></label>
-            <label>解放対象<select name="unlockKind"><option value="">指定なし</option>
+            <label>攻略に必要な最低PLv<input type="number" name="minPLv" min={1} value={minPLvInput}
+              required={!!unlockKind} onChange={e => setMinPLvInput(e.target.value)}/></label>
+            <label>解放対象<select name="unlockKind" value={unlockKind} onChange={e => setUnlockKind(e.target.value)}><option value="">指定なし</option>
               <option value="skill">スキルカード</option><option value="drink">Pドリンク</option>
             </select></label>
-            <label>解放対象の名前<input name="unlockName" maxLength={100}/></label>
-            <label>メモリーレンタル時の最低PLv（スキルカードのみ）<input type="number" name="rentalPLv" min={1}/></label>
+            <label>解放対象の名前<input name="unlockName" maxLength={100} pattern=".*\S.*" disabled={!unlockKind} required={!!unlockKind}/></label>
+            {(() => {
+              const minPLvNum = Number(minPLvInput);
+              const canRent = unlockKind === "skill" && Number.isSafeInteger(minPLvNum) && minPLvNum > 1;
+              return <label>メモリーレンタル時の最低PLv（スキルカードのみ）<input type="number" name="rentalPLv" min={1}
+                max={canRent ? minPLvNum - 1 : undefined} disabled={!canRent}/></label>;
+            })()}
             <label>最低特訓<input type="number" name="minTraining" min={0} max={7}/></label>
             <label>最低才能開花<input type="number" name="minAwakening" min={0} max={4}/></label>
             <label>最低上限解放<input type="number" name="minLimitBreak" min={0} max={4}/></label>

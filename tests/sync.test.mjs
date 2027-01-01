@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {decode,sample,toInput,validate} from "../src/profile.ts";
+import {decode,parseProducerLevel,sample,toInput,validate} from "../src/profile.ts";
+import {checkSync} from "../src/terminal.ts";
 import {values,reconcile,merge} from "../src/sync.ts";
 import {applyChanges,validChange} from "../backend/sync.ts";
 import {localMasters} from "../scripts/rehearsal.mjs";
@@ -75,4 +76,24 @@ test("全アイドル共通のPLvをJSON復元・同期・解除し、旧デー�
     assert.throws(()=>validate({...p,producerLevel}));
     assert.ok(!validChange(m,{key:"profile:producerLevel",value:{producerLevel},base:0}));
   }
+  assert.ok(!validChange(m,{key:"profile:other",value:null,base:0}));
+  assert.ok(!validChange(m,{key:"profile:producerLevel:extra",value:null,base:0}));
+  assert.ok(!validChange(m,{key:"profile:producerLevel",value:{producerLevel:61,extra:1},base:0}));
+  assert.ok(!validChange(m,{key:"profile:producerLevel",value:Object.assign([],{producerLevel:61}),base:0}));
+  checkSync({"profile:producerLevel":{version:1,value:{producerLevel:61}}},k=>k);
+  checkSync({"profile:producerLevel":{version:2,value:null}},k=>k);
+  for (const badSync of [
+    {"profile:producerLevel":null},
+    {"profile:producerLevel":{version:0,value:{producerLevel:61}}},
+    {"profile:producerLevel":{version:1,value:Object.assign([],{producerLevel:61})}},
+    {"profile:producerLevel":{version:1,value:{producerLevel:0}}},
+    {"profile:producerLevel":{version:1,value:{producerLevel:61,extra:1}}},
+    {"profile:other":{version:1,value:null}},
+  ]) assert.throws(()=>checkSync(badSync,k=>k));
+  assert.equal(parseProducerLevel(""),undefined);
+  assert.equal(parseProducerLevel("   "),undefined);
+  assert.equal(parseProducerLevel("64"),64);
+  assert.equal(parseProducerLevel(" ６１ "),61);
+  for (const raw of ["0","-1","1.5","64.","1e2","abc","99999999999999999999"])
+    assert.equal(parseProducerLevel(raw),null);
 });

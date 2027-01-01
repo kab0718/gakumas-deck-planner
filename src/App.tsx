@@ -9,7 +9,7 @@ import { type Knowledge } from "./knowledge.ts";
 import { cacheEdition, cachedEdition, deleteEdition } from "./cache.ts";
 import { useEffect, useRef, useState } from "react";
 import { cardFor, cards, eligible, goals, idolFor, idols, plans, personal, displayName, type Goal } from "./catalog.ts";
-import { load, initialProfile, type Profile, type Selection } from "./profile.ts";
+import { load, initialProfile, parseProducerLevel, type Profile, type Selection } from "./profile.ts";
 import { ScenarioPanel, Stats } from "./Scenario.tsx";
 import { Inventory } from "./Inventory.tsx";
 import { Results } from "./Results.tsx";
@@ -76,7 +76,7 @@ function Backup({ profile, knowledge, restore, apply }: { profile: Profile; know
       {pending && <div className="notice">
         {from && <p>旧版 {from.slice(0,12)} から {profile.masterVersion.slice(0,12)} へ移行します。旧版の攻略情報は適用せず、この端末の適用版を維持します。</p>}
         <p>変更対象 {diff(pending).length}枚（{diff(pending).join("、") || "変更なし"}）・ 復元後の所持 {Object.keys(pending.owned).length}枚</p>
-        <p>PLv {pending.producerLevel ?? "未設定"} ・ Pアイドル {Object.keys(pending.idolStates).length}種類 ・ {idolFor(pending.lastSelection.idolId).title} ・ {goals[pending.lastSelection.goal]}</p>
+        <p>PLv {profile.producerLevel === pending.producerLevel ? (pending.producerLevel ?? "未設定") : (profile.producerLevel ?? "未設定") + " → " + (pending.producerLevel ?? "未設定")} ・ Pアイドル {Object.keys(pending.idolStates).length}種類 ・ {idolFor(pending.lastSelection.idolId).title} ・ {goals[pending.lastSelection.goal]}</p>
         <p>育成状態 {JSON.stringify(pending.idolStates) === JSON.stringify(profile.idolStates) ? "変更なし" : "変更あり"} ・
           編成条件 {JSON.stringify(pending.lastSelection) === JSON.stringify(profile.lastSelection) ? "変更なし" : "変更あり"}</p>
         {!from && <p>攻略情報　{knowledge?.rules.length ?? 0}件 → {imported?.rules.length ?? 0}件（サーバーの承認履歴は変更しません）</p>}
@@ -85,6 +85,32 @@ function Backup({ profile, knowledge, restore, apply }: { profile: Profile; know
       </div>}
     </div>
   </main>;
+}
+
+function ProducerLevelInput({ value, onChange }: { value?: number; onChange: (value?: number) => void }) {
+  const [draft, setDraft] = useState<string>();
+  const shown = draft ?? (value === undefined ? "" : String(value));
+  const parsed = parseProducerLevel(shown);
+  const invalid = parsed === null;
+  useEffect(() => {
+    setDraft(prev => {
+      if (prev === undefined) return prev;
+      return parseProducerLevel(prev) === value ? prev : undefined;
+    });
+  }, [value]);
+  return <label>PLv（全アイドル共通）
+    <input type="text" inputMode="numeric" placeholder="未設定" aria-invalid={invalid} value={shown}
+      onChange={e => {
+        const raw = e.target.value;
+        setDraft(raw);
+        const next = parseProducerLevel(raw);
+        if (next !== null && next !== value) onChange(next);
+      }}
+      onBlur={() => { if (parsed !== null) setDraft(undefined); }}
+      onKeyDown={e => { if (e.key === "Escape") setDraft(undefined); }}/>
+    {invalid && <small role="alert">1以上の整数で入力してください（空欄で未設定）
+      <button type="button" className="link" onClick={() => setDraft(undefined)}>戻す</button></small>}
+  </label>;
 }
 
 const showKnowledge = import.meta.env.DEV || import.meta.env.MODE === "cloud";
@@ -238,19 +264,16 @@ export function App() {
                 <button key={goal} aria-pressed={s.goal === goal} onClick={() => select({ goal })}>{goals[goal]}</button>)}</div>
               <small>{s.scenario ? (s.goal === "qualifier_stable" ? "主力5点・SP6点・体力5点・選抜リソース3点で比較" : "主力8点・SP4点・体力2点・第2属性6点で比較（選抜限定効果は非計上）") : personal ? (s.goal === "qualifier_stable" ? "SP終了時5点・SP補正6点・レッスンボーナス3点・選抜リソース4点で比較" : "SP終了時7点・SP補正4点・レッスンボーナス6点・第2属性5点で比較") : s.goal === "qualifier_stable" ? "SPレッスンと体力維持を重視" : "パラメータとH.I.F固有効果を重視"}</small>
             </fieldset>
-            <fieldset>
+            <fieldset className="profile-fields">
               <legend>プロフィール</legend>
-              <label>PLv（全アイドル共通）
-                <input type="number" min={1} placeholder="未設定" value={profile.producerLevel ?? ""}
-                  onChange={e => {
-                    const level = e.target.valueAsNumber;
-                    if (!e.target.value || (Number.isSafeInteger(level) && level > 0))
-                      update({...profile, producerLevel:e.target.value ? level : undefined});
-                  }}/>
-              </label>
+              <ProducerLevelInput value={profile.producerLevel} onChange={producerLevel => update({...profile, producerLevel})}/>
               <label>メモリーレンタル（スキルカード名）
                 <input maxLength={100} placeholder="借りない" value={s.memoryRental ?? ""}
-                  onChange={e => select({memoryRental:e.target.value || undefined})}/>
+                  onChange={e => select({memoryRental:e.target.value || undefined})}
+                  onBlur={e => {
+                    const trimmed = e.target.value.trim();
+                    if (trimmed !== (s.memoryRental ?? "")) select({memoryRental:trimmed || undefined});
+                  }}/>
               </label>
               <small>サポカの助っ人とは別枠です。</small>
             </fieldset>

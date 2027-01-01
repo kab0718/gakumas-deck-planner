@@ -7,6 +7,7 @@ export type ProducerConditions = {
   unlockKind?: "skill" | "drink"; unlockName?: string; targetMaster?: string;
 };
 export function validProducer(r: ProducerConditions) {
+  if (!r || typeof r!=="object" || Array.isArray(r)) return false;
   const level = (n: unknown) => typeof n==="number" && Number.isSafeInteger(n) && n>0;
   const name = (s: unknown) => typeof s==="string" && !!s.trim() && s.length<=100;
   if (r.authorPLv!==undefined && !level(r.authorPLv)) return false;

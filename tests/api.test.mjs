@@ -2,7 +2,7 @@ import {test,after} from "node:test";
 import assert from "node:assert/strict";
 import {createApi,fixture,memory,recommendationKey} from "../backend/knowledge.ts";
 import {localMasters} from "../scripts/rehearsal.mjs";
-import {applicability,validKnowledge} from "../src/knowledge.ts";
+import {applicability,validKnowledge,withheldRules} from "../src/knowledge.ts";
 import {sample,toInput} from "../src/profile.ts";
 import {search} from "../src/planner.ts";
 
@@ -273,15 +273,39 @@ test("ことねの攻略例はPLv64、夢色リップのメモリーレンタル
   for (const patch of [{targetMaster:"old"},{idolId:"other"},{goal:"final_high"}])
     assert.equal(search(toInput({...sample(),producerLevel:90},withRule(patch))).decks[0].helper.id,"H1");
   assert.equal(applicability({...approved,unlockName:42},{producerLevel:61,memoryRental:"夢色リップ"}).status,"条件不明");
+  assert.equal(applicability(null,{producerLevel:61}).status,"条件不明");
   assert.equal(applicability({authorPLv:64},{producerLevel:90}).status,"条件不明");
+  for (const badPLv of [0,-1,Number.NaN,1.5,"64"])
+    assert.equal(applicability(approved,{producerLevel:badPLv}).status,"条件不明");
+  assert.equal(applicability(approved,{producerLevel:61,memoryRental:42}).applies,false);
+  assert.equal(applicability(approved,{producerLevel:61,memoryRental:" 夢色ﾘｯﾌﾟ "}).applies,true);
+  assert.match(applicability(approved,{producerLevel:60}).reason,/PLv64未満.*PLv61未満/);
   assert.equal(applicability(rule,{}).applies,true);
   assert.ok(validKnowledge(withRule({unlockKind:"drink",rentalPLv:undefined})));
   for (const patch of [{unlockKind:"drink"},{unlockName:""},{targetMaster:undefined},{rentalPLv:64},{minPLv:1.2}])
     assert.ok(!validKnowledge(withRule(patch)));
+  // Withheld rules surface on the matching deck only when PLv/rental blocks application.
+  const deckOwn=["A","B","C","D","E"];
+  assert.equal(withheldRules(toInput(sample(),edition),deckOwn,"H2")[0]?.result.status,"条件不明");
+  assert.equal(withheldRules(toInput({...sample(),producerLevel:60},edition),deckOwn,"H2")[0]?.result.status,"対象外");
+  assert.equal(withheldRules(toInput({...sample(),producerLevel:61},edition),deckOwn,"H2")[0]?.result.status,"条件付き");
+  assert.deepEqual(withheldRules(toInput({...sample(),producerLevel:61,lastSelection:{...sample().lastSelection,memoryRental:"夢色リップ"}},edition),deckOwn,"H2"),[]);
+  assert.deepEqual(withheldRules(toInput({...sample(),producerLevel:64},edition),deckOwn,"H2"),[]);
+  assert.deepEqual(withheldRules(toInput(sample(),edition),deckOwn,"H1"),[]);
+  const badDraft=await call("",{rule:{...memo,unlockKind:"drink"},requestKey:"producer02"},202);
+  await drain();
+  const failed=(await call()).updates.find(u=>u.id===badDraft.id);
+  assert.equal(failed.errorKind,"invalid_input");
+  assert.match(failed.problem,/PLv/);
 });
 
 test("PLv指定のない自動推薦は従来の除外キーを維持する",()=>{
   const old=JSON.stringify(["qualifier_stable","sense",null,null,null,['["H2","helper",40,null]'],"recommend"]);
   assert.equal(recommendationKey(rule),old);
-  assert.notEqual(recommendationKey({...rule,minPLv:64,targetMaster:"hif-test-1"}),old);
+  const withMin=recommendationKey({...rule,minPLv:64,unlockKind:"skill",unlockName:"夢色リップ",rentalPLv:61,targetMaster:"hif-test-1"});
+  assert.notEqual(withMin,old);
+  assert.equal(recommendationKey({...rule,authorPLv:80,minPLv:64,unlockKind:"skill",unlockName:" 夢色ﾘｯﾌﾟ ",rentalPLv:61,targetMaster:"hif-test-1"}),withMin);
+  const authorOnly=recommendationKey({...rule,authorPLv:64});
+  assert.notEqual(authorOnly,old);
+  assert.notEqual(authorOnly,withMin);
 });
