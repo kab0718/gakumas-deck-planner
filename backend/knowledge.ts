@@ -1,4 +1,4 @@
-import { validConditions } from "../src/conditions.ts";
+import { producerFields, validConditions } from "../src/conditions.ts";
 import type { Rule } from "../src/knowledge.ts";
 
 type Memo = Omit<Rule,"status"|"checkedAt"|"sourceId">;
@@ -96,7 +96,7 @@ export function problem(rule:Memo,m:Master) {
   if (![rule.title,rule.position,rule.reason].every(v=>text(v)) || !canonical(rule.url))
     return ["invalid_input","出典と根拠を確認してください"];
 }
-const ruleFields = new Set(["url","title","position","reason","modeId","goal","planId","slot","cardId",
+const ruleFields = new Set([...producerFields,"url","title","position","reason","modeId","goal","planId","slot","cardId",
   "minLevel","direction","minTraining","minAwakening","idolId","minLimitBreak","partner"]);
 const partnerFields = new Set(["cardId","slot","minLevel","minLimitBreak"]);
 function clean(input:unknown):Memo {
@@ -152,7 +152,10 @@ export function overlaps(a:Memo,b:Memo) {
 export function recommendationKey(rule:Memo) {
   const terms=[rule,...(rule.partner ? [rule.partner]:[])].map(r=>
     JSON.stringify([r.cardId,r.slot,r.minLevel,r.minLimitBreak])).sort();
-  return JSON.stringify([rule.goal,rule.planId,rule.idolId,rule.minTraining,rule.minAwakening,terms,rule.direction]);
+  // Preserve persisted exclusion keys for recommendations without PLv conditions.
+  const key=[rule.goal,rule.planId,rule.idolId,rule.minTraining,rule.minAwakening,terms,rule.direction];
+  if (rule.minPLv!==undefined) key.push(rule.minPLv,rule.unlockKind,rule.unlockName,rule.rentalPLv,rule.targetMaster);
+  return JSON.stringify(key);
 }
 export function publishEdition(data:Records,rules:Rule[],automatic:string[]) {
   if (!data.editions.length) data.editions.push({id:++data.sequence,created_at:now(),rules:[]});

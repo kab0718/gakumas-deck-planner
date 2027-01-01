@@ -15,12 +15,13 @@ async function exchange(changes?:Change[]):Promise<Snapshot> {
   return response.json();
 }
 function label(key:string) {
+  if (key==="profile:producerLevel") return "PLv";
   const [kind,id]=key.split(":");
   if (kind==="card") return displayName(id);
   const idol=idolFor(id);
   return idol ? idol.person+"「"+idol.title+"」" : id;
 }
-const show=(v:Value)=>!v ? "削除" : "level" in v ? "Lv"+v.level+"・"+(v.limitBreak ?? "未設定")+"凸" :
+const show=(v:Value)=>!v ? "削除" : "producerLevel" in v ? "PLv"+v.producerLevel : "level" in v ? "Lv"+v.level+"・"+(v.limitBreak ?? "未設定")+"凸" :
   "特訓"+(v.training ?? "未設定")+"・才能開花"+(v.awakening ?? "未設定");
 
 type Review={profile:Profile;remote:Snapshot;diff:ReturnType<typeof reconcile>};
@@ -142,11 +143,11 @@ export function SyncPanel({profile,commit,onSynced}:{profile:Profile;onSynced:()
       {base && <button className="link" disabled={busy} onClick={stop}>同期を停止</button>}
       <button disabled={busy} onClick={()=>void sync()}>{base ? "今すぐ同期":"初回差分を確認"}</button></div>
     <small>{import.meta.env.MODE==="cloud"
-      ? (base ? "" : "同期を開始すると、")+(personal ? "" : "サンプルの")+"手持ちと育成段階を本人用クラウドに保存"+(base ? "しています。" : "します。")
+      ? (base ? "" : "同期を開始すると、")+(personal ? "" : "サンプルの")+"PLv・手持ち・育成段階を本人用クラウドに保存"+(base ? "しています。" : "します。")
       : "ローカル試験用です。試験用データは一時保存です。"}</small>
     {active && !base && <div className="notice">
       送信 {active.diff.send.length}件 ・ 受信 {Object.keys(active.diff.receive).length}件 ・ 競合 {active.diff.conflicts.length}件
-      <p>手持ちと育成段階だけを同期します。競合した項目は選択するまで保留します。</p>
+      <p>PLv・手持ち・育成段階だけを同期します。競合した項目は選択するまで保留します。</p>
       <button disabled={busy} onClick={()=>void sync(active)}>同期を開始</button>
     </div>}
     {base && active?.diff.conflicts.map(item=><div className="notice" key={item.key}>

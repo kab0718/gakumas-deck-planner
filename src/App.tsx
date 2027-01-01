@@ -43,7 +43,7 @@ function Backup({ profile, knowledge, restore, apply }: { profile: Profile; know
     <Imports apply={apply}/>
     <div className="sheet">
       <h2>このブラウザの入力</h2>
-      <p>手持ち {Object.keys(profile.owned).length}枚 ・ Pアイドル {Object.keys(profile.idolStates).length}種類 ・ {profile.masterVersion.slice(0,12)}</p>
+      <p>PLv {profile.producerLevel ?? "未設定"} ・ 手持ち {Object.keys(profile.owned).length}枚 ・ Pアイドル {Object.keys(profile.idolStates).length}種類 ・ {profile.masterVersion.slice(0,12)}</p>
       <a className="primary" download={personal ? "gakumas-personal.json" : "gakumas-hif-profile.json"}
         href={"data:application/json;charset=utf-8,"+encodeURIComponent(JSON.stringify({ ...profile, knowledgeKey: undefined, knowledge, sync:terminal()?.sync },null,2))}>JSONを書き出す</a>
       {import.meta.env.MODE==="cloud" && personal && <section>
@@ -54,7 +54,7 @@ function Backup({ profile, knowledge, restore, apply }: { profile: Profile; know
       </section>}
       <hr/>
       <h2>バックアップを読み込む</h2>
-      <p>手持ち、育成状態、編成条件、承認済みメモをこの端末だけに復元します。{personal && "同期は停止し、再開前に差分を確認します。"}</p>
+      <p>PLv、手持ち、育成状態、編成条件、承認済みメモをこの端末だけに復元します。{personal && "同期は停止し、再開前に差分を確認します。"}</p>
       <input type="file" accept=".json,application/json" aria-label="バックアップ" onChange={async e => {
         const file = e.target.files?.[0];
         setPending(undefined);
@@ -76,7 +76,7 @@ function Backup({ profile, knowledge, restore, apply }: { profile: Profile; know
       {pending && <div className="notice">
         {from && <p>旧版 {from.slice(0,12)} から {profile.masterVersion.slice(0,12)} へ移行します。旧版の攻略情報は適用せず、この端末の適用版を維持します。</p>}
         <p>変更対象 {diff(pending).length}枚（{diff(pending).join("、") || "変更なし"}）・ 復元後の所持 {Object.keys(pending.owned).length}枚</p>
-        <p>Pアイドル {Object.keys(pending.idolStates).length}種類 ・ {idolFor(pending.lastSelection.idolId).title} ・ {goals[pending.lastSelection.goal]}</p>
+        <p>PLv {pending.producerLevel ?? "未設定"} ・ Pアイドル {Object.keys(pending.idolStates).length}種類 ・ {idolFor(pending.lastSelection.idolId).title} ・ {goals[pending.lastSelection.goal]}</p>
         <p>育成状態 {JSON.stringify(pending.idolStates) === JSON.stringify(profile.idolStates) ? "変更なし" : "変更あり"} ・
           編成条件 {JSON.stringify(pending.lastSelection) === JSON.stringify(profile.lastSelection) ? "変更なし" : "変更あり"}</p>
         {!from && <p>攻略情報　{knowledge?.rules.length ?? 0}件 → {imported?.rules.length ?? 0}件（サーバーの承認履歴は変更しません）</p>}
@@ -226,7 +226,7 @@ export function App() {
       {showKnowledge && tab === "攻略情報" ? <KnowledgePanel
         refreshState={import.meta.env.MODE==="cloud" && personal ? refreshState : undefined}
         startRefresh={()=>void monitor.current?.start()} checkRefresh={()=>void monitor.current?.check()}
-        current={knowledge} selection={s} apply={data => commitEdition(profile,data)}/> :
+        current={knowledge} producerLevel={profile.producerLevel} selection={s} apply={data => commitEdition(profile,data)}/> :
         tab === "保存と復元" ? <Backup profile={profile} knowledge={knowledge} apply={k=>commitEdition(profile,k)} restore={(p,k,keep) => commitEdition(p,k,true,keep)}/> :
         tab === "手持ち" ? <Inventory profile={profile} update={update} done={() => navigate(tabs[0])}/> :
         <main className="planner">
@@ -237,6 +237,22 @@ export function App() {
               <div className="toggle">{(Object.keys(goals) as Goal[]).map(goal =>
                 <button key={goal} aria-pressed={s.goal === goal} onClick={() => select({ goal })}>{goals[goal]}</button>)}</div>
               <small>{s.scenario ? (s.goal === "qualifier_stable" ? "主力5点・SP6点・体力5点・選抜リソース3点で比較" : "主力8点・SP4点・体力2点・第2属性6点で比較（選抜限定効果は非計上）") : personal ? (s.goal === "qualifier_stable" ? "SP終了時5点・SP補正6点・レッスンボーナス3点・選抜リソース4点で比較" : "SP終了時7点・SP補正4点・レッスンボーナス6点・第2属性5点で比較") : s.goal === "qualifier_stable" ? "SPレッスンと体力維持を重視" : "パラメータとH.I.F固有効果を重視"}</small>
+            </fieldset>
+            <fieldset>
+              <legend>プロフィール</legend>
+              <label>PLv（全アイドル共通）
+                <input type="number" min={1} placeholder="未設定" value={profile.producerLevel ?? ""}
+                  onChange={e => {
+                    const level = e.target.valueAsNumber;
+                    if (!e.target.value || (Number.isSafeInteger(level) && level > 0))
+                      update({...profile, producerLevel:e.target.value ? level : undefined});
+                  }}/>
+              </label>
+              <label>メモリーレンタル（スキルカード名）
+                <input maxLength={100} placeholder="借りない" value={s.memoryRental ?? ""}
+                  onChange={e => select({memoryRental:e.target.value || undefined})}/>
+              </label>
+              <small>サポカの助っ人とは別枠です。</small>
             </fieldset>
             <fieldset>
               <legend>Pアイドル</legend>

@@ -125,6 +125,13 @@ function checkSync(sync:Snapshot,id:(key:string)=>string) {
   if (!sync || typeof sync!=="object" || Array.isArray(sync)) throw Error("同期状態が不正です。");
   for (const [key,row] of Object.entries(sync)) {
     const [kind,keyId,...extra]=key.split(":");
+    if (key==="profile:producerLevel") {
+      const v=row.value;
+      if (!Number.isSafeInteger(row.version) || row.version<1 || (v!==null &&
+          (!v || typeof v!=="object" || !("producerLevel" in v) || Object.keys(v).length!==1 ||
+            !inRange(v.producerLevel,1,Number.MAX_SAFE_INTEGER)))) throw Error("PLvの同期状態が不正です。");
+      continue;
+    }
     const item=id(keyId);
     const card=kind==="card" && catalog.get(item);
     const idol=kind==="idol" && idolFor(item);

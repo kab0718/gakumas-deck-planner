@@ -10,6 +10,9 @@ export function validChange(m:Master,c:Change) {
   if (!id || extra.length) return false;
   const v=c.value;
   if (v!==null && (!v || typeof v!=="object" || Array.isArray(v))) return false;
+  if (c.key==="profile:producerLevel")
+    return v===null || ("producerLevel" in v && Object.keys(v).length===1 &&
+      range(v.producerLevel,1,Number.MAX_SAFE_INTEGER));
   if (kind==="card" && Object.hasOwn(m.cards,id)) {
     const card=m.cards[id];
     return v===null || ("level" in v && Object.keys(v).every(k=>["level","limitBreak"].includes(k)) &&
