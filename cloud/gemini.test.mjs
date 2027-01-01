@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {once} from "node:events";
-import {gemini,ledger} from "./gemini.mjs";
+import {knowledgeStore} from "./test-store.mjs";
+import {gemini,ledger,policy} from "./gemini.mjs";
 import {verifyCaller,worker} from "./mock.mjs";
 import {createApi,memory} from "./shared/backend/knowledge.ts";
 
@@ -26,7 +27,7 @@ function setup(source=article,generate=()=>response(source),config=env,count=()=
   const calls=[],reserved=new Map();
   const db={collection:()=>({doc:path=>({path,collection:()=>({doc:path=>({path})})})}),
     runTransaction:fn=>fn({get:async ref=>({exists:reserved.has(ref.path),get:k=>reserved.get(ref.path)?.[k]}),
-      set:(ref,v)=>reserved.set(ref.path,v)})};
+      set:(ref,v,opts)=>reserved.set(ref.path,opts?.merge ? {...reserved.get(ref.path),...v} : v)})};
   const engine=gemini(config,ledger(db),async(url,options)=>{
     if (options.method==="GET") return Response.json({name:"models/gemini-test",inputTokenLimit:2000,outputTokenLimit:1000});
     const payload=JSON.parse(options.body);
@@ -325,7 +326,7 @@ test("google_search grounding uses realistic token cap, validates groundingSuppo
   const calls=[],reserved=new Map();
   const db={collection:()=>({doc:path=>({path,collection:()=>({doc:path=>({path})})})}),
     runTransaction:fn=>fn({get:async ref=>({exists:reserved.has(ref.path),get:k=>reserved.get(ref.path)?.[k]}),
-      set:(ref,v)=>reserved.set(ref.path,v)})};
+      set:(ref,v,opts)=>reserved.set(ref.path,opts?.merge ? {...reserved.get(ref.path),...v} : v)})};
   const item={modeId:"hif",goal:"qualifier_stable",planId:"sense",cardId:"A",cardName:"確認A",
     slot:"helper",minLevel:40,direction:"recommend",position:"確認Aの推奨",reason:"SP発生率が高い"};
   const itemJson=JSON.stringify(item);
@@ -409,4 +410,61 @@ test("google_search grounding uses realistic token cap, validates groundingSuppo
   assert.equal(strictRes.items.length,2);
   assert.equal(strictRes.items[0].reason,"unverified_source");
   assert.equal(strictRes.items[1].reason,"unverified_source");
+});
+
+test("explicit unlimited still reserves exactly once, keeps metering and respects a restored cap",async()=>{
+  const unlimited={...env,AI_BUDGET_YEN:"unlimited"};
+  assert.equal(policy(unlimited).budget,"unlimited");
+  for (const value of [undefined,"","0","-1"," unlimited","UNLIMITED","Infinity","1.5"])
+    assert.equal(policy({...env,AI_BUDGET_YEN:value}).name,"disabled");
+  const db=knowledgeStore(),account=ledger(db);
+  assert.equal(await account.reserve("before",100,100),null);
+  assert.equal(await account.available(1,100),false);
+  assert.equal(await account.available(1,"unlimited"),true);
+  assert.deepEqual(await Promise.all([1,2].map(()=>account.reserve("video",3,"unlimited"))),[null,"billing_unknown"]);
+  assert.equal(await account.record("video",{youtubeQuota:100,tavilyCredits:1.5,calculatedYen:0.8,freeTierExceeded:true}),true);
+  assert.equal(await account.record("video",{confirmedYen:0}),true);
+  assert.equal(await account.releaseRejected("video",3),false);
+  assert.equal(await account.record("video",{confirmedYen:2}),false);
+  assert.equal(await account.record("video",{youtubeQuota:100}),true);
+  assert.deepEqual(await account.summary(),{reservedYen:103,youtubeQuota:100,tavilyCredits:1.5,
+    calculatedYen:0.8,confirmedYen:0,freeTierExceeded:true});
+  assert.equal(await account.record("video",{youtubeQuota:-1}),false);
+  assert.equal(await account.reserve("after",1,103),"budget_exceeded");
+  assert.equal(await account.reserve("after",1,104),null);
+  const t=setup(video,async()=>{
+    const body=await response(video).json();
+    Object.assign(body.usageMetadata,{promptTokenCount:500,candidatesTokenCount:50,thoughtsTokenCount:10});
+    return Response.json(body);
+  },unlimited);
+  const result=await t.run();
+  assert.deepEqual(result.usage,{inputTokens:500,outputTokens:60,calculatedYen:0.62});
+  assert.equal(result.reservedYen,2);
+  assert.equal((await t.run()).errorKind,"billing_unknown");
+  assert.equal(t.calls.length,1);
+  for (const [status,kind,amount] of [[402,"payment_required",0],[429,"rate_limit",3],[500,"billing_unknown",3]]) {
+    const s=setup(article,()=>new Response(null,{status}),unlimited);
+    assert.equal((await s.run()).errorKind,kind);
+    assert.equal((await s.run()).errorKind,"billing_unknown");
+    assert.equal(s.reserved.get("gemini").reservedYen,amount);
+    assert.equal(s.calls.length,1);
+  }
+});
+
+test("manual work queued under a finite cap stops before generation after a policy change",async()=>{
+  const repo=memory(),tasks=[];
+  const t=setup(article);
+  const api=createApi([master],repo,undefined,t.engine,true,async task=>tasks.push(task));
+  const post=async(path,body)=>{
+    const res=await api(new Request("https://example.org/api/knowledge"+path+"?master="+master.revision,{
+      method:"POST",headers:{"X-Planner":"knowledge","Content-Type":"application/json"},body:JSON.stringify(body)}));
+    assert.ok(res.ok);
+    return res.json();
+  };
+  const {sources}=await post("/sources",article);
+  await post("/runs",{sourceIds:sources.map(s=>s.id),requestKey:"switch-budget"});
+  const worker=setup(article,undefined,{...env,AI_BUDGET_YEN:"unlimited"});
+  await createApi([master],repo,undefined,worker.engine,true,async()=>{}).processTask(tasks[0]);
+  assert.equal(worker.calls.length,0);
+  assert.equal((await repo.load(master.revision)).runs[0].results[0].errorKind,"configuration_changed");
 });

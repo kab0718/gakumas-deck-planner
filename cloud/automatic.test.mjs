@@ -685,3 +685,15 @@ test("manual batch run analyzes registered URLs with URL Context and shares cumu
   assert.equal(tasks.length,1);
   assert.equal(calls,1);
 });
+
+test("automatic work honors explicit unlimited and rejects a changed budget before generation",async t=>{
+  const s=await setup(t,{AI_BUDGET_YEN:"unlimited"});
+  const completed=await s.run();
+  assert.equal(s.calls,2);
+  assert.equal(completed.automation.runs[0].reservedYen,10);
+  await s.start();
+  const other=createApi(s.db,{},revision,sha256,async()=>{},undefined,
+    automaticUpdates(s.db,env,async()=>{throw Error("unexpected request");},()=>s.now));
+  await other.processTask(s.tasks.at(-1));
+  assert.equal((await s.get()).automation.runs[0].reason,"configuration_changed");
+});

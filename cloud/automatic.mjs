@@ -2,7 +2,6 @@ import {createHash} from "node:crypto";
 import {Failure,overlaps,publishEdition,recommendationKey} from "./shared/backend/knowledge.ts";
 import {gemini,isGroundingRedirect,ledger} from "./gemini.mjs";
 
-const positive=value=>/^[1-9]\d*$/.test(value ?? "") && Number.isSafeInteger(Number(value));
 const digest=value=>createHash("sha256").update(value).digest("hex");
 const goals=["qualifier_stable","final_high"];
 const goalLabel={qualifier_stable:"選抜安定",final_high:"本戦高評価"};
@@ -105,7 +104,7 @@ export function automaticUpdates(db,env,send=fetch,clock=Date.now) {
     if (env.AUTO_ENABLED!=="1" || env.AI_ENABLED!=="1") return "外部AI・検索が無効です。";
     if (env.AUTO_RIGHTS_CONFIRMED!=="1") return "検索結果の利用条件が未確認です。";
     if (!/^[a-f0-9]{40}$/.test(revision) || revision!==env.AUTO_MASTER_VERSION) return "対象外のマスターです。";
-    if (!positive(env.AI_BUDGET_YEN)) return "予算が設定されていません。";
+    if (!engine.budget) return "予算が設定されていません。";
     if (engine.name!=="gemini" || !engine.groundingConfigured || (worker && !env.GEMINI_API_KEY))
       return "検索・解析の設定が不足しています。";
     if (!await account.available(engine.groundingCost*goals.length,engine.budget))
@@ -140,7 +139,7 @@ export function automaticUpdates(db,env,send=fetch,clock=Date.now) {
         if (create) {
           const id=Math.max(clock(),(latest ?? 0)+1);
           run={id,epoch:settings.epoch,requestKey:hash,started:new Date(clock()).toISOString(),
-            status:"queued",reservedYen:0,results:[]};
+            status:"queued",budgetYen:engine.budget,reservedYen:0,results:[]};
           for (const row of history) tx.delete(runs.doc(String(row.get("id"))));
           tx.set(runs.doc(String(id)),run);
         }
@@ -183,7 +182,8 @@ export function automaticUpdates(db,env,send=fetch,clock=Date.now) {
       const key="refresh:"+revision+":"+id+":";
       const candidates=[];
       try {
-        const reason=expired(report) ? "タイムアウト" : await unavailable(revision,true);
+        const reason=expired(report) ? "タイムアウト" :
+          report.budgetYen!==engine.budget ? "configuration_changed" : await unavailable(revision,true);
         if (reason) report.reason=reason;
         else await collect(report,guard,key,candidates);
       } catch { report.reason="更新処理を完了できませんでした。"; }
@@ -220,6 +220,7 @@ export function automaticUpdates(db,env,send=fetch,clock=Date.now) {
         if (!saved || !await account.current(guard)) { report.reason="stopped"; return; }
         const grounded=await engine.ground(goal,master,key+goal,guard);
         report.reservedYen+=grounded.reservedYen ?? 0;
+        if (grounded.usage) (report.usage ??= []).push({goal,...grounded.usage});
         if (grounded.searchSuggestion) suggestions.push({goal,renderedContent:grounded.searchSuggestion});
         if (grounded.errorKind) {
           report.results.push({goal,reason:grounded.errorKind});

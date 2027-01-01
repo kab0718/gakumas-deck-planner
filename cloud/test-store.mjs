@@ -14,7 +14,7 @@ export function knowledgeStore() {
         .map(([key,value])=>({id:key.slice(ref.prefix.length),value}))
         .sort((a,b)=>(b.value?.id ?? 0)-(a.value?.id ?? 0))
         .map(({id,value})=>snapshot(value,id))} : snapshot(rows.get(ref.path)),
-      set:(ref,value)=>rows.set(ref.path,structuredClone(value)),
+      set:(ref,value,options)=>rows.set(ref.path,structuredClone(options?.merge ? {...rows.get(ref.path),...value} : value)),
       delete:ref=>rows.delete(ref.path)
     }));
     tail=task.catch(()=>{});

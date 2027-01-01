@@ -70,11 +70,16 @@ export function siteKey(domain) {
 
 // The ceiling includes the worst applicable input tier, tool retrieval and all output.
 export function policy(env) {
-  const budget=int(env.AI_BUDGET_YEN);
+  const budget=env.AI_BUDGET_YEN==="unlimited" ? "unlimited" : int(env.AI_BUDGET_YEN);
   const model=env.AI_MODEL;
-  if (env.AI_ENABLED!=="1" || !positive(budget) || !/^gemini-[a-z0-9]+(?:[.-][a-z0-9]+)*$/.test(model ?? ""))
+  if (env.AI_ENABLED!=="1" || !(budget==="unlimited" || positive(budget)) || !/^gemini-[a-z0-9]+(?:[.-][a-z0-9]+)*$/.test(model ?? ""))
     return {name:"disabled",modelVersion:"ai-disabled",budget:0,cost:0};
   return {name:"gemini",budget,modelVersion:model,promptVersion:"extract-v2",cost:0};
+}
+
+function withinBudget(used,amount,budget) {
+  return positive(amount) && nonNegative(used) && Number.isSafeInteger(used+amount) &&
+    (budget==="unlimited" || (positive(budget) && used<=budget-amount));
 }
 
 export function ledger(db) {
@@ -93,7 +98,7 @@ export function ledger(db) {
     const entry=reservation(key);
     const used=(await tx.get(ref)).get("reservedYen") ?? 0;
     if ((await tx.get(entry)).exists) return "billing_unknown";
-    if (!positive(amount) || !positive(budget) || !Number.isSafeInteger(used) || used<0 || used>budget-amount)
+    if (!withinBudget(used,amount,budget))
       return "budget_exceeded";
     tx.set(entry,{amount});
     tx.set(ref,{reservedYen:used+amount},{merge:true});
@@ -102,7 +107,7 @@ export function ledger(db) {
   const releaseRejected=(key,amount)=>db.runTransaction(async tx=>{
     const entry=reservation(key);
     const saved=await tx.get(entry);
-    if (!positive(amount) || saved.get("amount")!==amount) return false;
+    if (saved.get("metered") || !positive(amount) || saved.get("amount")!==amount) return false;
     if (saved.get("releasedFor")!==undefined) return saved.get("releasedFor")==="payment_required";
     const used=(await tx.get(ref)).get("reservedYen");
     if (!Number.isSafeInteger(used) || used<amount) return false;
@@ -114,10 +119,44 @@ export function ledger(db) {
   async function available(amount,budget) {
     return db.runTransaction(async tx=>{
       const used=(await tx.get(ref)).get("reservedYen") ?? 0;
-      return positive(amount) && positive(budget) && nonNegative(used) && used<=budget-amount;
+      return withinBudget(used,amount,budget);
     });
   }
-  return {reserve,releaseRejected,available,current:guard=>db.runTransaction(tx=>active(tx,guard))};
+  // Keep metering alongside the reservation even after the run history is pruned.
+  const record=(key,usage)=>db.runTransaction(async tx=>{
+    const entry=reservation(key);
+    const saved=await tx.get(entry);
+    if (!saved.exists || saved.get("releasedFor")!==undefined) return false;
+    const fields={};
+    for (const field of ["inputTokens","outputTokens","youtubeQuota","tavilyCredits","calculatedYen","confirmedYen","freeTierExceeded"]) {
+      const value=usage[field];
+      if (value===undefined) continue;
+      if (field==="freeTierExceeded" ? typeof value!=="boolean" :
+          !Number.isFinite(value) || value<0 || value>Number.MAX_SAFE_INTEGER ||
+          (["inputTokens","outputTokens","youtubeQuota"].includes(field) && !Number.isInteger(value))) return false;
+      if (saved.get(field)!==undefined && saved.get(field)!==value) return false;
+      fields[field]=value;
+    }
+    if (!Object.keys(fields).length) return false;
+    const totals={...(await tx.get(ref)).get("totals")};
+    for (const [field,value] of Object.entries(fields)) {
+      if (saved.get(field)!==undefined) continue;
+      if (field==="freeTierExceeded") totals[field]=!!totals[field] || value;
+      else {
+        const sum=(totals[field] ?? 0)+value;
+        if (!Number.isFinite(sum) || sum>Number.MAX_SAFE_INTEGER) return false;
+        totals[field]=sum;
+      }
+    }
+    tx.set(ref,{totals},{merge:true});
+    tx.set(entry,{...fields,metered:true},{merge:true});
+    return true;
+  });
+  const summary=()=>db.runTransaction(async tx=>{
+    const snapshot=await tx.get(ref);
+    return {reservedYen:snapshot.get("reservedYen") ?? 0,...snapshot.get("totals")};
+  });
+  return {reserve,releaseRejected,available,record,summary,current:guard=>db.runTransaction(tx=>active(tx,guard))};
 }
 
 export async function readResponse(res,limit=maxBytes) {
@@ -468,6 +507,24 @@ export function gemini(env,account,send=fetch) {
     return amountBig>0n && amountBig<=BigInt(Number.MAX_SAFE_INTEGER) ? Number(amountBig) : NaN;
   }
 
+  async function measure(key,body,toolYen,receipt) {
+    const meta=body?.usageMetadata;
+    if (!meta) return;
+    const usage={};
+    const extra=meta.toolUsePromptTokenCount ?? 0;
+    const thoughts=meta.thoughtsTokenCount ?? 0;
+    if (nonNegative(meta.promptTokenCount) && nonNegative(extra) && nonNegative(meta.promptTokenCount+extra))
+      usage.inputTokens=meta.promptTokenCount+extra;
+    if (nonNegative(meta.candidatesTokenCount) && nonNegative(thoughts) && nonNegative(meta.candidatesTokenCount+thoughts))
+      usage.outputTokens=meta.candidatesTokenCount+thoughts;
+    const cost=usage.inputTokens*inputRate+usage.outputTokens*outputRate;
+    if (nonNegative(cost)) usage.calculatedYen=cost/1_000_000+toolYen;
+    if (!Object.keys(usage).length) return;
+    receipt.usage=usage;
+    // A metering write failure must never trigger another paid generation.
+    try { if (!await account.record(key,usage)) receipt.errorKind="billing_unknown"; } catch { receipt.errorKind="billing_unknown"; }
+  }
+
   async function call(operation,payload,limit=maxBytes,timeoutMs=45000) {
     const endpoint="https://generativelanguage.googleapis.com/v1beta/models/"+model;
     const res=await send(operation ? endpoint+":"+operation : endpoint,{
@@ -540,6 +597,8 @@ export function gemini(env,account,send=fetch) {
         }
         return {...usage,errorKind:result.errorKind};
       }
+      await measure(key,result.body,fixed,usage);
+      if (usage.errorKind) return usage;
       try { return {...usage,...parse(result.body,source,master)}; }
       catch { return {...usage,errorKind:"invalid_input"}; }
     },
@@ -585,6 +644,8 @@ export function gemini(env,account,send=fetch) {
         }
         return {...usage,errorKind:result.errorKind};
       }
+      await measure(key,result.body,groundFixed,usage);
+      if (usage.errorKind) return usage;
       try { return {...usage,...parseGrounded(result.body,goal,master)}; }
       catch { return {...usage,errorKind:"invalid_input"}; }
     },

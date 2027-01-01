@@ -3,6 +3,7 @@ import { idols, cards, cardFor, goals, idolFor, plans, version, type Goal } from
 import { validKnowledge, type Knowledge, type Rule } from "./knowledge.ts";
 import { suggestionSrcDoc, validSearchSuggestion } from "./groundingSuggestion.ts";
 import { inProgress, type RefreshRun, type RefreshState } from "./knowledgeRefresh.ts";
+import type { Usage } from "../backend/knowledge.ts";
 import type { Selection } from "./profile.ts";
 
 type Draft = {
@@ -15,7 +16,21 @@ type SourceItem = {
   errorKind?: string; error?: string; fingerprint?: string;
   lastCheckedAt?: string; lastAppliedAt?: string;
 };
+
+function UsageDetails({usage}: {usage: Usage}) {
+  return <small>
+    {usage.freeTierExceeded && "無料枠超過の記録あり ・ "}
+    {usage.tavilyCredits!==undefined && "Tavily "+usage.tavilyCredits+"クレジット ・ "}
+    {usage.youtubeQuota!==undefined && "YouTube "+usage.youtubeQuota+"ユニット ・ "}
+    {(usage.inputTokens!==undefined || usage.outputTokens!==undefined) &&
+      "Gemini 入力 "+(usage.inputTokens ?? "不明")+" / 出力 "+(usage.outputTokens ?? "不明")+" トークン ・ "}
+    単価換算 {usage.calculatedYen===undefined ? "不明" : usage.calculatedYen+"円"} ・
+    確認済み請求額 {usage.confirmedYen===undefined ? "未確認" : usage.confirmedYen+"円"}
+  </small>;
+}
+
 type RunResult = {
+  usage?:Usage;
   sourceId: number; url: string; title: string; status: string;
   errorKind?: string; problem?: string; skipped?: boolean; updateIds: number[];
 };
@@ -28,13 +43,14 @@ type RunItem = {
 };
 type ExtractorInfo = {
   mode: string; aiEnabled: boolean; modelVersion: string; promptVersion: string;
-  maxSourcesPerRun: number; maxCostYen: number; estimatedYenPerSource: number;
+  maxSourcesPerRun: number; maxCostYen: number | "unlimited"; estimatedYenPerSource: number;
 };
 type ExampleSource = { url: string; title: string; goal: Goal };
 type OtherMaster = { revision: string; editionVersion: number; ruleCount: number };
 type State = Knowledge & {
+  metering?:Usage & {reservedYen:number};
   automation?: { runs:(RefreshRun & {
-    goal?:Goal; reservedYen:number;
+    goal?:Goal; reservedYen:number; usage?:(Usage & {goal:Goal})[];
     searchSuggestions?:{goal:Goal; renderedContent:string}[];
     results:{goal?:Goal; url?:string; domain?:string; domains?:string[]; title?:string; position?:string; reason:string}[];
   })[] };
@@ -61,7 +77,7 @@ const runStatusLabel: Record<RunItem["status"], string> = {
   queued: "受付済み", running: "解析中", completed: "完了", partial: "一部失敗", failed: "失敗",
 };
 const errorKindLabel: Record<string, string> = {
-  stopped:"停止中", unverified_source:"出典を確認できません", timeout: "タイムアウト", rate_limit: "利用上限", fetch_error: "取得失敗",
+  stopped:"停止中", unverified_source:"出典を確認できません", timeout: "タイムアウト", rate_limit: "API利用制限（429）", fetch_error: "取得失敗",
   payment_required: "Gemini API 前払い残高不足（HTTP 402）",
   missing_search_suggestions: "検索サジェストが取得できません", invalid_search_suggestions: "検索サジェストが不正です",
   invalid_input: "形式不備", unknown_card: "不明カード", ai_disabled: "AI無効",
@@ -198,9 +214,13 @@ export function KnowledgePanel({ current, selection, apply, refreshState, startR
     <p>
       端末で適用中　{current ? "v" + current.version + " ・ " + current.rules.length + "件" : "補正なし"}
       　／　{!canRun ? "手入力のみ（外部AI無効）" : extractor?.aiEnabled
-        ? `Gemini API有効（${extractor.modelVersion} ・ 上限 ¥${extractor.maxCostYen} ・ 1回${maxPerRun}件まで）`
+        ? `Gemini API有効（${extractor.modelVersion} ・ ${extractor.maxCostYen==="unlimited" ? "累積上限なし" : "累積上限 ¥"+extractor.maxCostYen} ・ 1回${maxPerRun}件まで）`
         : `外部AI無効（オフライン検証 ・ 上限0円 ・ 1回${maxPerRun}件まで）`}
     </p>
+    {data?.metering && <div>
+      <small>累積予約額 {data.metering.reservedYen}円 ・ 以下は記録済みの利用分のみ</small>
+      <UsageDetails usage={data.metering}/>
+    </div>}
     {error && <p role="alert" className="notice">{error}</p>}
     {message && <p role="status">{message}</p>}
 
@@ -232,6 +252,7 @@ export function KnowledgePanel({ current, selection, apply, refreshState, startR
       </div>}
       {latestRun && <details className="refresh-results">
         <summary>直近の更新結果・出典と判定理由（{date(latestRun.started)} ・ 予約額 {latestRun.reservedYen}円）</summary>
+        {latestRun.usage?.map(usage=><div key={usage.goal}>{goals[usage.goal]}<UsageDetails usage={usage}/></div>)}
         {!latestRun.results.length && <p>該当する候補はありませんでした。</p>}
         {latestRun.results.map((v,i)=><p key={i}>{v.goal && goals[v.goal]+" ・ "}{errorKindLabel[v.reason] ?? v.reason}
           {v.domains?.length ? " ・ "+v.domains.join(" / ") : v.domain ? " ・ "+v.domain : ""}
@@ -412,11 +433,12 @@ export function KnowledgePanel({ current, selection, apply, refreshState, startR
             };
             return <div className="observation" key={item.id}>
               <small>バッチ #{item.id} ・ {item.stalled ? "中断" : runStatusLabel[item.status]} ・ {item.sourceIds.length}件 ・ {date(item.createdAt)}</small>
-              <small>{item.extractor}（{item.modelVersion} / {item.promptVersion}） ・ API呼出 {item.usage.apiCalls ?? 0}回 ・ 見積 ¥{item.usage.estimatedYen ?? 0}</small>
+              <small>{item.extractor}（{item.modelVersion} / {item.promptVersion}） ・ API呼出 {item.usage.apiCalls ?? 0}回 ・ 予約額 ¥{item.usage.estimatedYen ?? 0}</small>
               {item.sourceIds.filter(id=>!item.results.some(r=>r.sourceId===id)).map(id=>
                 <small key={id}>{sources.find(s=>s.id===id)?.title ?? "削除済みの情報源"} ・ 処理待ち</small>)}
               {item.results.map((r, i) => <div className="run-detail" key={i}>
                 <span>{r.title}</span>
+                {r.usage && <UsageDetails usage={r.usage}/>}
                 {cloud && eligible.includes(r.sourceId) && <button disabled={busy} onClick={()=>run(()=>retrySources([r.sourceId]))}>この情報源を再試行</button>}
                 <small>{r.status === "pending" ? "承認待ち作成" : r.status === "unchanged" ? "変更なし（スキップ）" : `失敗（${errorKindLabel[r.errorKind ?? ""] ?? r.errorKind ?? "エラー"}）`}{r.problem ? ` — ${r.problem}` : ""}</small>
               </div>)}
