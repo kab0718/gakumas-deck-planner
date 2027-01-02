@@ -182,7 +182,14 @@ export function ledger(db) {
     const snapshot=await tx.get(ref);
     return {reservedYen:snapshot.get("reservedYen") ?? 0,...snapshot.get("totals")};
   });
-  return {reserve,releaseRejected,available,record,summary,current:guard=>db.runTransaction(tx=>active(tx,guard))};
+  // Quota-only requests have no yen reservation, but still require a unique receipt.
+  const quotaReceipt=(key,guard)=>db.runTransaction(async tx=>{
+    const entry=reservation(key);
+    if (!await active(tx,guard) || (await tx.get(entry)).exists) return false;
+    tx.set(entry,{amount:0});
+    return true;
+  });
+  return {reserve,releaseRejected,available,record,summary,quotaReceipt,current:guard=>db.runTransaction(tx=>active(tx,guard))};
 }
 
 export async function readResponse(res,limit=maxBytes) {
@@ -569,8 +576,69 @@ export function gemini(env,account,send=fetch) {
   const groundingCost=estimateYen(groundInput,groundOutput,groundFixed);
   const groundingConfigured=positive(groundingCost);
 
+  async function generate(contents,key,guard,search) {
+      const fee=search ? groundFixed:0;
+      let counted,limits;
+      try {
+        limits=await call("");
+        if (!limits.ok) return failure(limits.errorKind==="payment_required" || limits.errorKind==="rate_limit" ? limits.errorKind : "estimate_unknown");
+        const info=limits.body;
+        if (info?.name!=="models/"+model || !positive(info.inputTokenLimit) || !positive(info.outputTokenLimit) ||
+            groundOutput>info.outputTokenLimit) return failure("estimate_unknown");
+        counted=await call("countTokens",{contents});
+        if (!counted.ok) return failure(counted.errorKind==="payment_required" || counted.errorKind==="rate_limit" ? counted.errorKind : "estimate_unknown");
+      }
+      catch (error) { return failure(error?.name==="TimeoutError" ? "timeout":"estimate_unknown"); }
+      const effectiveInput=Math.min(groundInput,limits.body.inputTokenLimit);
+      const count=counted.body;
+      if (!positive(count?.totalTokens) || count.totalTokens>effectiveInput) return failure("estimate_unknown");
+      if (contents[0].parts.some(p=>p.fileData) &&
+          !count.promptTokensDetails?.some(d=>d.modality==="VIDEO" && positive(d.tokenCount)))
+        return failure("estimate_unknown");
+      const amount=estimateYen(effectiveInput,groundOutput,fee);
+      if (!positive(amount)) return failure("estimate_unknown");
+      const blocked=await account.reserve(key,amount,budget,guard);
+      if (blocked) return failure(blocked);
+      const usage={reservedYen:amount,called:true};
+      let result;
+      try {
+        result=await call("generateContent",{
+          contents,
+          ...(search ? {tools:[{google_search:{}}]}:{}),
+          generationConfig:{...(search ? {}:{responseMimeType:"application/json"}),temperature:0,maxOutputTokens:groundOutput},
+        },maxGroundedBytes,60000);
+      } catch { return {...usage,errorKind:"billing_unknown"}; }
+      // Only an actual HTTP 402 can release a reservation, never a field in response JSON.
+      if (!result.ok) {
+        if (result.errorKind==="payment_required") {
+          try {
+            if (await account.releaseRejected(key,amount)) usage.reservedYen=0;
+          } catch { /* Keep the reservation estimate if the transaction cannot be confirmed. */ }
+        }
+        return {...usage,errorKind:result.errorKind};
+      }
+      await measure(key,result.body,fee,usage);
+      if (usage.errorKind) return usage;
+      return {...usage,body:result.body};
+  }
+
   return {...settings,configured,groundingConfigured,groundingCost,
     ...(account?.summary ? {summary:()=>account.summary()} : {}),
+    analysisCost:estimateYen(groundInput,groundOutput,0),
+    async analyze({prompt,parts=[]},key,guard) {
+      if (settings.name!=="gemini" || !env.GEMINI_API_KEY || !key) return failure("ai_disabled");
+      const contents=[{role:"user",parts:[{text:prompt},...parts]}];
+      const {body,...receipt}=await generate(contents,key,guard,false);
+      if (!body) return receipt;
+      try {
+        if (parts.some(p=>p.fileData) && !body.usageMetadata?.promptTokensDetails?.some(
+          d=>d?.modality==="VIDEO" && positive(d.tokenCount))) return {...receipt,errorKind:"invalid_input"};
+        const candidate=body.candidates[0];
+        if (candidate.finishReason!=="STOP") return {...receipt,errorKind:"invalid_input"};
+        const text=candidate.content.parts.filter(p=>!p.thought).map(p=>p.text).join("");
+        return {...receipt,value:JSON.parse(text)};
+      } catch { return {...receipt,errorKind:"invalid_input"}; }
+    },
     async extract(source,master,key,guard) {
       if (settings.name!=="gemini" || !env.GEMINI_API_KEY || !key) return failure("ai_disabled");
       if (!configured)
@@ -637,45 +705,9 @@ export function gemini(env,account,send=fetch) {
       if (goal!=="qualifier_stable" && goal!=="final_high") return failure("invalid_input");
       const dictionary=Object.entries(master.cards).map(([id,c])=>[id,c.name,c.plan,c.max]);
       const contents=[{role:"user",parts:[{text:groundingPrompt(goal,dictionary)}]}];
-      let counted,limits;
-      try {
-        limits=await call("");
-        if (!limits.ok) return failure(limits.errorKind==="payment_required" || limits.errorKind==="rate_limit" ? limits.errorKind : "estimate_unknown");
-        const info=limits.body;
-        if (info?.name!=="models/"+model || !positive(info.inputTokenLimit) || !positive(info.outputTokenLimit) ||
-            groundOutput>info.outputTokenLimit) return failure("estimate_unknown");
-        counted=await call("countTokens",{contents});
-        if (!counted.ok) return failure(counted.errorKind==="payment_required" || counted.errorKind==="rate_limit" ? counted.errorKind : "estimate_unknown");
-      }
-      catch (error) { return failure(error?.name==="TimeoutError" ? "timeout":"estimate_unknown"); }
-      const effectiveInput=Math.min(groundInput,limits.body.inputTokenLimit);
-      const count=counted.body;
-      if (!positive(count?.totalTokens) || count.totalTokens>effectiveInput) return failure("estimate_unknown");
-      const amount=estimateYen(effectiveInput,groundOutput,groundFixed);
-      if (!positive(amount)) return failure("estimate_unknown");
-      const blocked=await account.reserve(key,amount,budget,guard);
-      if (blocked) return failure(blocked);
-      const usage={reservedYen:amount,called:true};
-      let result;
-      try {
-        result=await call("generateContent",{
-          contents,
-          tools:[{google_search:{}}],
-          generationConfig:{temperature:0,maxOutputTokens:groundOutput},
-        },maxGroundedBytes,60000);
-      } catch { return {...usage,errorKind:"billing_unknown"}; }
-      // Only an actual HTTP 402 can release a reservation, never a field in response JSON.
-      if (!result.ok) {
-        if (result.errorKind==="payment_required") {
-          try {
-            if (await account.releaseRejected(key,amount)) usage.reservedYen=0;
-          } catch { /* Keep the reservation estimate if the transaction cannot be confirmed. */ }
-        }
-        return {...usage,errorKind:result.errorKind};
-      }
-      await measure(key,result.body,groundFixed,usage);
-      if (usage.errorKind) return usage;
-      try { return {...usage,...parseGrounded(result.body,goal,master)}; }
+      const {body,...usage}=await generate(contents,key,guard,true);
+      if (!body) return usage;
+      try { return {...usage,...parseGrounded(body,goal,master)}; }
       catch { return {...usage,errorKind:"invalid_input"}; }
     },
   };

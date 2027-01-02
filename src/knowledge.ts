@@ -4,7 +4,7 @@ import type { Input } from "./profile.ts";
 import { producerFields, validProducer, validConditions, type Requirement, type Conditions } from "./conditions.ts";
 
 export type Rule = Conditions & {
-  modeId: "hif"; planId: string; goal: Goal; slot: "owned" | "helper"; cardId: string;
+  weak?: true; modeId: "hif"; planId: string; goal: Goal; slot: "owned" | "helper"; cardId: string;
   minLevel: number; direction: "recommend" | "caution"; reason: string; title: string;
   url: string; position: string; sourceId: string; status: "approved"; checkedAt: string;
 };
@@ -22,7 +22,7 @@ function safeSource(raw: unknown) {
 
 const allowedRuleKeys = new Set([...producerFields,"modeId","planId","goal","slot","cardId","minLevel","minLimitBreak",
   "idolId","minAwakening","minTraining","partner","direction","reason","title","url","position",
-  "sourceId","status","checkedAt"]);
+  "weak","sourceId","status","checkedAt"]);
 const allowedPartnerKeys = new Set(["cardId","slot","minLevel","minLimitBreak"]);
 
 export function validKnowledge(data: Knowledge) {
@@ -33,7 +33,7 @@ export function validKnowledge(data: Knowledge) {
       const keysOk = Object.entries(r).every(([k,v]) => v === undefined || allowedRuleKeys.has(k));
       const partnerOk = r.partner === undefined || (!!r.partner && typeof r.partner === "object" &&
         !Array.isArray(r.partner) && Object.entries(r.partner).every(([k,v]) => v === undefined || allowedPartnerKeys.has(k)));
-      return card && keysOk && partnerOk && validConditions(r,{card: id => catalog.get(id), idol: idolFor}) &&
+      return card && (r.weak===undefined || r.weak===true) && keysOk && partnerOk && validConditions(r,{card: id => catalog.get(id), idol: idolFor}) &&
         r.status === "approved" && r.modeId === "hif"
         && ["qualifier_stable","final_high"].includes(r.goal)
         && ["recommend","caution"].includes(r.direction) && safeSource(r.sourceId) && r.url === r.sourceId
@@ -80,7 +80,7 @@ function legacyClaims(input: Input, id: string, slot: Rule["slot"], level: numbe
   return [...groups.values()].map(sources => {
     const rule = sources[0];
     const conflict = sources.some(r => r.direction !== rule.direction);
-    return { rule, sources, delta: conflict ? 0 : rule.direction === "recommend" ? 1 : -1 };
+    return { rule, sources, delta: conflict ? 0 : (rule.direction === "recommend" ? 1 : -1) * (sources.every(r=>r.weak) ? 0.5 : 1) };
   });
 }
 
@@ -133,7 +133,7 @@ export function deckClaims(input: Input, ids: string[], helper?: string): Claim[
       reasons.get(key)!.push(source);
     }
     for (const sources of reasons.values())
-      claims.push({rule:sources[0],sources,delta:rule.direction === "recommend" ? 1 : -1});
+      claims.push({rule:sources[0],sources,delta:(rule.direction === "recommend" ? 1 : -1) * (sources.every(r=>r.weak) ? 0.5 : 1)});
   }
   return claims;
 }

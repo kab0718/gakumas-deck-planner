@@ -6,7 +6,7 @@ import {knowledgeStore} from "./test-store.mjs";
 import {createApi} from "./data.mjs";
 import {sampleServer} from "./server.mjs";
 import {worker} from "./mock.mjs";
-import {automaticUpdates} from "./automatic.mjs";
+import {automaticUpdates as createUpdates} from "./automatic.mjs";
 import {gemini,ledger} from "./gemini.mjs";
 
 import {cards,idols,installPersonal} from "../src/catalog.ts";
@@ -16,6 +16,52 @@ import {search} from "../src/planner.ts";
 import {updatedEdition} from "../src/terminal.ts";
 import {Failure} from "./shared/backend/knowledge.ts";
 
+const goals=["qualifier_stable","final_high"];
+const goalLabel={qualifier_stable:"選抜安定",final_high:"本戦高評価"};
+    async function collect({report,guard,key,candidates,clock,repo,revision,account,engine,master,modify}) {
+      const now=clock();
+      const suggestions=[];
+      for (const [i,goal] of goals.entries()) {
+        const saved=await modify(repo,revision,data=>{
+          const live=data.automaticRuns[0];
+          if (live?.id!==report.id || live.status!=="running") return false;
+          live.progress="攻略情報を検索中 "+(i+1)+" / "+goals.length+"（"+goalLabel[goal]+"）";
+          live.reservedYen=report.reservedYen;
+          return true;
+        });
+        if (!saved || !await account.current(guard)) { report.reason="stopped"; return; }
+        const grounded=await engine.ground(goal,master,key+goal,guard);
+        report.reservedYen+=grounded.reservedYen ?? 0;
+        if (grounded.usage) (report.usage ??= []).push({goal,...grounded.usage});
+        if (grounded.searchSuggestion) suggestions.push({goal,renderedContent:grounded.searchSuggestion});
+        if (grounded.errorKind) {
+          report.results.push({goal,reason:grounded.errorKind});
+          report.reason=grounded.errorKind;
+          if (suggestions.length) report.searchSuggestions=suggestions;
+          return;
+        }
+        for (const item of grounded.items) {
+          if (item.reason) {
+            report.results.push({goal,...(item.url ? {url:item.url}:{}),
+              ...(item.domain ? {domain:item.domain}:{}),
+              ...(item.title ? {title:item.title}:{}),
+              ...(item.position ? {position:item.position}:{}),reason:item.reason});
+          } else {
+            const rowIndex=report.results.length;
+            const domains=[...new Set(item.sources.map(s=>s.domain))];
+            report.results.push({goal,url:item.sources[0].url,domain:item.sources[0].domain,
+              domains,title:item.sources[0].title,position:item.rule.position,reason:"見送り"});
+            candidates.push({rowIndex,rule:item.rule,sources:item.sources,checked:now});
+          }
+        }
+      }
+      if (suggestions.length) report.searchSuggestions=suggestions;
+    }
+
+
+// Keep exercising the old response parser and shared transaction guarantees with fixtures only.
+const automaticUpdates=(db,env,send,clock)=>createUpdates(db,env,send,clock,{collect,
+  cost:engine=>engine.groundingCost*goals.length});
 const revision="a".repeat(40);
 const data={version:revision,cards,idols:idols.map(i=>({...i,stats:{},main:0})),images:{}};
 installPersonal(data);
@@ -91,7 +137,7 @@ function defaultRule(goal,card="H1",patch={}) {
   };
 }
 
-async function setup(t,changes={}) {
+async function setup(t,changes={},adapter) {
   const config={...env,...changes};
   const store=knowledgeStore();
   const db={...store,collection:name=>name==="privateMasters" ?
@@ -151,7 +197,7 @@ async function setup(t,changes={}) {
     if (!spec) return buildGroundedResponse([],[]);
     return buildGroundedResponse(spec.items ?? [],spec.chunks ?? [],spec);
   };
-  const updates=automaticUpdates(db,config,send,()=>state.now);
+  const updates=adapter ? createUpdates(db,config,(url,options)=>adapter(state,url,options),()=>state.now) : automaticUpdates(db,config,send,()=>state.now);
   const dispatch=async task=>{if (state.down) throw Error();tasks.push(task);};
   const api=createApi(db,{},revision,sha256,dispatch,undefined,(master,repo,queue)=>updates(master,{
     load:repo.load,
@@ -172,7 +218,7 @@ async function setup(t,changes={}) {
     return res.json();
   };
   const start=(requestKey=crypto.randomUUID())=>get("/refresh",{requestKey});
-  return Object.assign(state,{get,api,db,tasks,host,start,nextRedirect,run:async()=>{
+  return Object.assign(state,{config,get,api,db,tasks,host,start,nextRedirect,run:async()=>{
     await start();
     await api.processTask(tasks.at(-1));
     return get();
@@ -750,4 +796,160 @@ test("automatic work honors explicit unlimited, records per-goal metering, and r
   // Invalid AI_MODEL with valid budget reports config error, not missing budget.
   const badModel=await setup(t,{AI_MODEL:"",AI_BUDGET_YEN:"100"});
   assert.match((await badModel.get("/refresh")).disabled,/設定/);
+});
+
+const discoveryEnv={ARTICLE_RIGHTS_CONFIRMED:"1",TAVILY_API_KEY:"fake",TAVILY_MAX_CREDITS:"24",
+  TAVILY_CREDIT_YEN:"1",YOUTUBE_RIGHTS_CONFIRMED:"1",YOUTUBE_API_KEY:"fake",YOUTUBE_MAX_CALLS:"3"};
+const article="https://note.com/author/n/nabcdef";
+const video="abcdefghijk";
+async function discoveryResponse(s,url,options) {
+  const endpoint=new URL(url);
+  if (endpoint.hostname==="api.tavily.com") {
+    if (s.outage) return new Response(null,{status:429});
+    const search=endpoint.pathname==="/search";
+    return Response.json({usage:{credits:search ? 2:1},results:[search ?
+      {url:article,title:"学マス HIF 攻略",published_date:"2026-05-01"} :
+      {url:article,raw_content:"学マス HIF サポカ "+cardName("H1")+"の推奨節 PLv20 比較で100点上昇 "+(s.change ?? "")}]});
+  }
+  if (endpoint.hostname.endsWith("googleapis.com") && endpoint.pathname.includes("/youtube/")) {
+    if (s.videoOutage) return new Response(null,{status:429});
+    const videoId=s.videoId ?? video;
+    return Response.json({items:endpoint.pathname.endsWith("/search") ? [{id:{videoId}}] :
+      (s.visible ?? [videoId]).map(id=>({id,status:{privacyStatus:"public",uploadStatus:"processed"},
+        snippet:{title:"学マス H.I.F 攻略",channelId:"channel",liveBroadcastContent:"none"}}))});
+  }
+  assert.equal(endpoint.hostname,"generativelanguage.googleapis.com");
+  if (options.method==="GET") return Response.json({name:"models/gemini-test",inputTokenLimit:1048576,outputTokenLimit:8192});
+  if (url.endsWith(":countTokens")) return Response.json({totalTokens:500,promptTokensDetails:[{modality:"VIDEO",tokenCount:200}]});
+  const payload=JSON.parse(options.body);
+  assert.equal(payload.tools,undefined);
+  s.calls++;
+  const isVideo=payload.contents[0].parts.some(p=>p.fileData);
+  const rule=defaultRule("qualifier_stable","H1",s.patch);
+  const value=isVideo ? {descriptionConsistent:true,restricted:false,restrictions:"",entity:"support",context:"recommended",
+    seconds:25,center:[.4,.5],goal:rule.goal,planId:"sense",slot:"helper",minLevel:31,reason:"体力を維持するため"} :
+    {kind:s.kind ?? "verified",rule};
+  return Response.json({usageMetadata:{promptTokenCount:500,candidatesTokenCount:50,
+    promptTokensDetails:isVideo && !s.noVideo ? [{modality:"VIDEO",tokenCount:200}]:[]},
+    candidates:[{finishReason:"STOP",content:{parts:[{text:JSON.stringify(value)}]}}]});
+}
+
+test("zero registrations: two independent providers, no Google Search, one edition and no duplicate charges",async t=>{
+  const match={id:"H1",seconds:25,center:[.4,.5],context:"recommended",rental:true,score:.99,margin:.1};
+  const s=await setup(t,{...discoveryEnv,YOUTUBE_ANALYSIS_IDS:video,
+    VIDEO_MATCHES_JSON:JSON.stringify({revision,videos:{[video]:[match]}})},discoveryResponse);
+  s.kind="recommendation";
+  await Promise.all([s.start("device-first"),s.start("device-second")]);
+  assert.equal(s.tasks.length,1);
+  await s.api.processTask(s.tasks[0]);
+  await s.api.processTask(s.tasks[0]);
+  const state=await s.get();
+  const report=state.automation.runs[0];
+  assert.equal(state.sources.length,0);
+  assert.equal(s.calls,2,JSON.stringify(report));
+  assert.equal(report.adopted,1,JSON.stringify(report));
+  assert.equal(report.cache,undefined);
+  assert.equal((await s.get("/refresh")).last.cache,undefined);
+  assert.equal(state.metering.youtubeQuota,3);
+  assert.equal(state.metering.tavilyCredits,13);
+  assert.equal(state.metering.inputTokens,1000);
+  assert.equal(report.reservedYen,19);
+  assert.ok(validKnowledge(await updatedEdition(sample(),(path,options)=>fetch("http://"+s.host+path,options))));
+  assert.ok(!JSON.stringify(state).includes("raw_content"));
+  s.kind="practice";
+  s.change="追加";
+  s.patch={minPLv:20};
+  s.videoOutage=true;
+  const partial=await s.run();
+  assert.equal(partial.version,state.version);
+  assert.equal(partial.automation.runs[0].results[0].reason,"既存の強い根拠を優先");
+  s.config.YOUTUBE_ANALYSIS_IDS="";
+  s.outage=true;
+  assert.equal((await s.run()).version,state.version);
+  s.videoOutage=false;
+  const retry=await s.run();
+  assert.equal(retry.automation.runs[0].withdrawn,1);
+  assert.equal(retry.rules.length,0);
+});
+
+test("single practice requires a known minimum, changes scores by half, reuses analysis and respects restore",async t=>{
+  const s=await setup(t,discoveryEnv,discoveryResponse);
+  s.kind="practice";
+  s.patch={authorPLv:35};
+  const held=await s.run();
+  assert.equal(held.version,0);
+  assert.match(held.automation.runs[0].results[0].reason,/参考/);
+  s.change="追記";
+  s.patch={minPLv:20};
+  s.videoOutage=true;
+  const state=await s.run();
+  assert.equal(state.rules[0]?.weak,true,JSON.stringify(state.automation));
+  const profile=sample();
+  profile.lastSelection.helperId="H1";
+  const edition=await updatedEdition(profile,(path,options)=>fetch("http://"+s.host+path,options));
+  assert.ok(validKnowledge(edition));
+  for (const producerLevel of [19,20]) {
+    profile.producerLevel=producerLevel;
+    const before=search(toInput(profile)).decks[0].total;
+    assert.equal(search(toInput(profile,edition)).decks[0].total,before+(producerLevel===20 ? .5:0));
+  }
+  assert.equal((await s.run()).version,state.version);
+  assert.equal(s.calls,2);
+  s.outage=true;
+  const failed=await s.run();
+  assert.equal(failed.automation.runs[0].status,"failed");
+  assert.equal(failed.version,state.version);
+  const restored=await s.get("/restore",{base:state.version,edition:state.previous[0].id});
+  s.outage=false;
+  assert.equal((await s.run()).version,restored.version);
+});
+
+test("metadata-only generation cannot corroborate a recommendation, even after a positive video count",async t=>{
+  const match={id:"H1",seconds:25,center:[.4,.5],context:"recommended",rental:true,score:.99,margin:.1};
+  const s=await setup(t,{...discoveryEnv,YOUTUBE_ANALYSIS_IDS:video,
+    VIDEO_MATCHES_JSON:JSON.stringify({revision,videos:{[video]:[match]}})},discoveryResponse);
+  s.kind="recommendation";
+  s.noVideo=true;
+  const state=await s.run();
+  assert.equal(s.calls,2);
+  assert.equal(state.version,0);
+  assert.equal(state.metering.inputTokens,1000);
+  assert.equal(state.automation.runs[0].reservedYen,19);
+});
+
+test("a measured comparison can stand alone, a correction withdraws it and retries preserve the previous edition",async t=>{
+  const s=await setup(t,discoveryEnv,discoveryResponse);
+  s.patch={reason:"比較で100点上昇するため"};
+  const state=await s.run();
+  assert.equal(state.automation.runs[0].adopted,1);
+  assert.equal(state.rules[0].weak,undefined);
+  s.change="訂正：掲載内容に誤りでした";
+  const withdrawn=await s.run();
+  assert.equal(withdrawn.rules.length,0);
+  assert.equal(withdrawn.automation.runs[0].withdrawn,1);
+  assert.equal((await s.run()).version,withdrawn.version);
+});
+
+test("a replacement corroborating URL is tracked even when the primary text is unchanged",async t=>{
+  const match={id:"H1",seconds:25,center:[.4,.5],context:"recommended",rental:true,score:.99,margin:.1};
+  const next="klmnopqrstu";
+  const s=await setup(t,{...discoveryEnv,YOUTUBE_ANALYSIS_IDS:video,
+    VIDEO_MATCHES_JSON:JSON.stringify({revision,videos:{[video]:[match],[next]:[match]}})},discoveryResponse);
+  s.kind="recommendation";
+  const initial=await s.run();
+  assert.equal(initial.rules.length,1);
+  s.videoId=next;
+  // The original video is still public but the new frame set only supports its replacement.
+  s.visible=[video,next];
+  s.config.YOUTUBE_ANALYSIS_IDS=video+","+next;
+  s.config.VIDEO_MATCHES_JSON=JSON.stringify({revision,videos:{[next]:[match]}});
+  const replacement=await s.run();
+  assert.ok(replacement.version>initial.version);
+  assert.equal(replacement.rules[0].url,article);
+  assert.equal(replacement.automation.runs[0].withdrawn,undefined);
+  s.visible=[video];
+  s.videoId=video;
+  s.config.YOUTUBE_ANALYSIS_IDS=video;
+  const revoked=await s.run();
+  assert.equal(revoked.rules.length,0);
 });

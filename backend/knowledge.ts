@@ -16,9 +16,10 @@ type Dispatch = (task:{master:string;id:number;requestKey:string;attempt:number}
 type Run = { budgetYen?:number|"unlimited"; claim?:{sourceId:number;started:string}; attempt?:number; dispatchedAt?:string; retryOf?:number; id:number; requestKey:string; sourceIds:number[]; status:string; force:boolean; results:Outcome[];
   createdAt:string; finishedAt?:string; extractor:string; modelVersion:string; promptVersion:string;
   usage:{apiCalls:number; estimatedYen:number} };
-type Edition = { id:number; created_at:string; rules:Rule[]; automatic?:string[] };
+type Support = { url:string; also:string[] };
+type Edition = { support?:Support[]; id:number; created_at:string; rules:Rule[]; automatic?:string[] };
 type SearchSuggestion = { goal:Rule["goal"]; renderedContent:string };
-type AutomaticRun = { budgetYen?:number|"unlimited"; modelVersion?:string; usage?:(Usage & {goal:Rule["goal"]})[];
+type AutomaticRun = { cache?:unknown; removedUrls?:string[]; budgetYen?:number|"unlimited"; modelVersion?:string; usage?:(Usage & {goal:Rule["goal"]})[];
   id:number; epoch:number; started:string; goal?:Rule["goal"]; status:string; reservedYen:number; edition?:number;
   requestKey?:string; reason?:string; adopted?:number; progress?:string;
   searchSuggestions?:SearchSuggestion[];
@@ -106,7 +107,7 @@ export function problem(rule:Memo,m:Master) {
 const ruleFields = new Set([...producerFields,"url","title","position","reason","modeId","goal","planId","slot","cardId",
   "minLevel","direction","minTraining","minAwakening","idolId","minLimitBreak","partner"]);
 const partnerFields = new Set(["cardId","slot","minLevel","minLimitBreak"]);
-function clean(input:unknown):Memo {
+export function clean(input:unknown):Memo {
   if (!input || typeof input!=="object" || Array.isArray(input)) throw new Failure(422);
   const raw = input as Record<string,unknown>;
   const entries = Object.entries(raw).filter(([,v])=>v!==undefined);
@@ -168,9 +169,10 @@ export function recommendationKey(rule:Memo) {
   }
   return JSON.stringify(key);
 }
-export function publishEdition(data:Records,rules:Rule[],automatic:string[]) {
+export function publishEdition(data:Records,rules:Rule[],automatic:string[],support:Support[]=[]) {
   if (!data.editions.length) data.editions.push({id:++data.sequence,created_at:now(),rules:[]});
-  data.editions.unshift({id:++data.sequence,created_at:now(),rules,automatic});
+  data.editions.unshift({id:++data.sequence,created_at:now(),rules,automatic,
+    support:support.filter(s=>automatic.includes(s.url))});
   data.editions=data.editions.slice(0,4);
   return data.sequence;
 }
@@ -405,7 +407,7 @@ export function createApi(masters:Master[], repo:Repository=memory(),
       const otherMasters=(await Promise.all(masters.filter(v=>v!==m).map(inspect))).filter(v=>v.ruleCount);
       return {master:m.revision,version:data.editions[0]?.id ?? 0,rules:data.editions[0]?.rules ?? [],
         automation:cloud && m.revision!=="hif-test-1" ? {
-          runs:data.automaticRuns.slice(0,1).map(({results,requestKey:_,...run})=>({...run,results:results.map(({evidence:_,attempted:__,...item})=>item)})),
+          runs:data.automaticRuns.slice(0,1).map(({results,requestKey:_,cache:_cache,removedUrls:_removed,...run})=>({...run,results:results.map(({evidence:_,attempted:__,...item})=>item)})),
         } : undefined,
         publishedAt:data.editions[0]?.created_at ?? null, previous:data.editions.slice(1,4).map(({id,created_at})=>({id,created_at})),
         updates:data.updates.filter(v=>v.status!=="approved").filter((v,i)=>i<50 || visible.some(r=>r.id===v.runId)).map(publicItem),
@@ -521,7 +523,7 @@ export function createApi(masters:Master[], repo:Repository=memory(),
       const rules=(await repo.load(from.revision)).editions[0]?.rules;
       const key=requestKey(b.requestKey);
       if (from===m || !rules?.length || key.length>50) throw new Failure(422);
-      rules.forEach(({status:_s,sourceId:_id,checkedAt:_c,...r},i)=>createDraft(key+"-m"+i,r));
+      rules.forEach(({status:_s,sourceId:_id,checkedAt:_c,weak:_w,...r},i)=>createDraft(key+"-m"+i,r));
       status=202;
     } else if (match && match[2]!=="approve") {
       const d=requireItem(data.updates.find(x=>x.id===Number(match[1])));
@@ -542,6 +544,7 @@ export function createApi(masters:Master[], repo:Repository=memory(),
       if (b.base!==(active?.id ?? 0)) throw new Failure(409);
       let rules=active?.rules ?? [];
       let automatic=active?.automatic ?? [];
+      let support=active?.support;
       const block=(rule:Rule)=>{
         const key=recommendationKey(rule);
         if (!data.automation.blocked.includes(key)) data.automation.blocked.push(key);
@@ -553,6 +556,7 @@ export function createApi(masters:Master[], repo:Repository=memory(),
             r.url===v.url && r.position===v.position && r.reason===v.reason)) block(r);
         rules=restored.rules;
         automatic=restored.automatic ?? [];
+        support=restored.support;
         const running=data.automaticRuns[0];
         if (running && ["queued","running"].includes(running.status)) {
           running.status="stopped";
@@ -576,7 +580,7 @@ export function createApi(masters:Master[], repo:Repository=memory(),
           automatic=automatic.filter(url=>url!==d.rule.url);
         }
       }
-      publishEdition(data,rules,automatic.filter(url=>rules.some(r=>r.url===url)));
+      publishEdition(data,rules,automatic.filter(url=>rules.some(r=>r.url===url)),support);
     } else throw new Failure(404);
     await repo.save(m.revision,data);
     for (const [kind,id] of jobs) {

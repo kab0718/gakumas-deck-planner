@@ -25,3 +25,7 @@ shared/src/*
 !gemini.mjs
 !automatic.mjs
 !images.mjs
+!discovery.mjs
+!articles.mjs
+!videos.mjs
+!card-match.mjs

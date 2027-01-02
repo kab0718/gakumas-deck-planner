@@ -1,10 +1,9 @@
+import {discovery} from "./discovery.mjs";
 import {createHash} from "node:crypto";
 import {Failure,overlaps,publishEdition,recommendationKey} from "./shared/backend/knowledge.ts";
 import {gemini,isGroundingRedirect,ledger,parseBudget} from "./gemini.mjs";
 
 const digest=value=>createHash("sha256").update(value).digest("hex");
-const goals=["qualifier_stable","final_high"];
-const goalLabel={qualifier_stable:"選抜安定",final_high:"本戦高評価"};
 const active=run=>run && ["queued","running"].includes(run.status);
 const lifetime=20*60*1000;
 
@@ -27,10 +26,20 @@ function decide(data,report,candidates) {
   let rules=current?.rules ?? [];
   let automatic=current?.automatic ?? [];
   report.adopted=0;
+  const removed=new Set(report.removedUrls);
+  let support=current?.support ?? [];
+  // The device stores one primary URL. A revoked corroborating URL also invalidates the claim.
+  const expired=automatic.filter(url=>removed.has(url) ||
+    support.some(s=>s.url===url && s.also.some(other=>removed.has(other))));
+  if (expired.length) {
+    rules=rules.filter(r=>!expired.includes(r.url));
+    automatic=automatic.filter(url=>!expired.includes(url));
+    report.withdrawn=expired.length;
+  }
   const manual=rules.filter(r=>!automatic.includes(r.url));
   const activeCandidates=[];
   for (const cand of candidates) {
-    const usableSources=cand.sources.filter(s=>!manual.some(r=>r.url===s.url && r.goal===cand.rule.goal));
+    const usableSources=cand.sources.filter(s=>!removed.has(s.url) && !manual.some(r=>r.url===s.url && r.goal===cand.rule.goal));
     if (!usableSources.length) {
       report.results[cand.rowIndex].reason="手動修正を優先";
     } else {
@@ -62,16 +71,27 @@ function decide(data,report,candidates) {
       }
     }
     const sites=new Set(allSources.map(entry=>entry.src.site));
-    if (sites.size<2) {
+    const verified=group.some(c=>c.kind==="verified");
+    const weak=sites.size<2 && !verified && group.some(c=>c.kind==="practice" && c.rule.minPLv!==undefined);
+    if (sites.size<2 && !verified && !weak) {
       mark("独立した出典が不足"); continue;
     }
     const domains=[...new Set(allSources.map(entry=>entry.src.domain))];
     group.forEach(v=>{report.results[v.rowIndex].domains=domains;});
 
     const existing=rules.find(r=>recommendationKey(r)===key);
-    const unchanged=existing && (
-      group.some(c=>c.usableSources.some(s=>s.url===existing.url) &&
-        c.rule.position===existing.position && c.rule.reason===existing.reason) ||
+    if (rules.some(r=>overlaps(r,rule) && r.direction!==rule.direction)) {
+      mark("既存の推奨と矛盾"); continue;
+    }
+    if (weak && rules.some(r=>!r.weak && overlaps(r,rule))) { mark("既存の強い根拠を優先"); continue; }
+    function corroboration({item,src}) {
+      if (sites.size<2 || !item.kind || item.kind==="verified") return;
+      return allSources.find(e=>e.src.site!==src.site).src.url;
+    }
+    const previous=existing && support.find(s=>s.url===existing.url)?.also[0];
+    const unchanged=existing && !!existing.weak===weak && (
+      allSources.some(entry=>entry.src.url===existing.url && previous===corroboration(entry) &&
+        entry.item.rule.position===existing.position && entry.item.rule.reason===existing.reason) ||
       (isGroundingRedirect(existing.url) && allSources.some(e=>isGroundingRedirect(e.src.url)) &&
         group.some(c=>c.rule.position===existing.position && c.rule.reason===existing.reason))
     );
@@ -79,25 +99,31 @@ function decide(data,report,candidates) {
       mark("採用済み・変更なし"); continue;
     }
     // sourceId is a URL in the device format. Never displace an unrelated recommendation.
-    const selected=allSources.find(({src})=>!rules.some(r=>r.url===src.url && !overlaps(r,rule)));
+    const selected=allSources
+      .filter(({item})=>sites.size>=2 || item.kind===(weak ? "practice":"verified"))
+      .find(({src})=>!rules.some(r=>r.url===src.url && !overlaps(r,rule)));
     if (!selected) {
       mark("出典URLは別の条件で適用中"); continue;
     }
     rules=rules.filter(r=>!overlaps(r,rule));
-    rules.push({...selected.item.rule,url:selected.src.url,title:selected.src.title,
+    rules.push({...selected.item.rule,...(weak ? {weak:true}:{}),url:selected.src.url,title:selected.src.title,
       status:"approved",sourceId:selected.src.url,checkedAt:new Date(selected.item.checked).toISOString()});
     automatic=automatic.filter(url=>rules.some(r=>r.url===url));
     if (!automatic.includes(selected.src.url)) automatic.push(selected.src.url);
+    support=support.filter(s=>s.url!==selected.src.url);
+    const other=corroboration(selected);
+    if (other) support.push({url:selected.src.url,also:[other]});
     report.results[selected.item.rowIndex].url=selected.src.url;
     report.results[selected.item.rowIndex].title=selected.src.title;
     report.adopted++;
-    mark("採用・複数サイトの出典が一致");
+    mark(sites.size>=2 ? "採用・複数サイトの出典が一致" : weak ? "採用・実践例（補正半分）" : "採用・単独の検証");
+    report.results[selected.item.rowIndex].delta=(rule.direction==="recommend" ? 1:-1)*(weak ? 0.5:1);
   }
-  if (report.adopted) report.edition=publishEdition(data,rules,automatic);
+  if (report.adopted || report.withdrawn) report.edition=publishEdition(data,rules,automatic,support);
 }
 
 // API and worker share non-secret limits. Only the worker needs GEMINI_API_KEY.
-export function automaticUpdates(db,env,send=fetch,clock=Date.now) {
+export function automaticUpdates(db,env,send=fetch,clock=Date.now,provider=discovery) {
   const account=ledger(db);
   const engine=gemini(env,account,send);
   async function unavailable(revision,worker) {
@@ -105,10 +131,11 @@ export function automaticUpdates(db,env,send=fetch,clock=Date.now) {
     if (env.AUTO_RIGHTS_CONFIRMED!=="1") return "検索結果の利用条件が未確認です。";
     if (!/^[a-f0-9]{40}$/.test(revision) || revision!==env.AUTO_MASTER_VERSION) return "対象外のマスターです。";
     if (!parseBudget(env.AI_BUDGET_YEN)) return "予算が設定されていません。";
-    if (engine.name!=="gemini" || !engine.groundingConfigured || (worker && !env.GEMINI_API_KEY))
+    if (engine.name!=="gemini" || !Number.isSafeInteger(provider.cost(engine)) || (worker && !env.GEMINI_API_KEY))
       return "検索・解析の設定が不足しています。";
-    if (!await account.available(engine.groundingCost*goals.length,engine.budget))
-      return "検索2回分の予算が不足しています。";
+    if (provider.disabled?.(env,worker)) return "記事・動画の検索設定を確認してください。";
+    if (!await account.available(provider.cost(engine),engine.budget))
+      return "更新開始に必要な最低額の予算が不足しています。";
   }
 
   return (master,repo,dispatch)=>{
@@ -118,7 +145,7 @@ export function automaticUpdates(db,env,send=fetch,clock=Date.now) {
     const expired=run=>clock()-Date.parse(run.started)>=lifetime;
 
     // Receipts outlive the single latest report so replayed keys never run twice.
-    // Retain only the latest button-triggered result; never cache or accumulate search URLs across runs.
+    // Only the bounded, server-only discovery cache survives report replacement.
     async function request(key) {
       const disabled=dispatch ? await unavailable(revision,false) : "更新キューが未設定です。";
       const hash=key && digest(key);
@@ -138,7 +165,7 @@ export function automaticUpdates(db,env,send=fetch,clock=Date.now) {
         }
         if (create) {
           const id=Math.max(clock(),(latest ?? 0)+1);
-          run={id,epoch:settings.epoch,requestKey:hash,started:new Date(clock()).toISOString(),
+          run={cache:run?.cache ?? {},id,epoch:settings.epoch,requestKey:hash,started:new Date(clock()).toISOString(),
             status:"queued",budgetYen:engine.budget,modelVersion:engine.modelVersion,reservedYen:0,results:[]};
           for (const row of history) tx.delete(runs.doc(String(row.get("id"))));
           tx.set(runs.doc(String(id)),run);
@@ -162,7 +189,7 @@ export function automaticUpdates(db,env,send=fetch,clock=Date.now) {
           return request(key);
         }
       }
-      const {results,requestKey,searchSuggestions,usage,budgetYen,modelVersion,...last}=state.run ?? {};
+      const {cache,removedUrls,results,requestKey,searchSuggestions,usage,budgetYen,modelVersion,...last}=state.run ?? {};
       return Response.json({master:revision,disabled,version:state.version,acceptedId:state.acceptedId,
         last:state.run ? last : undefined},{status:key ? state.acceptedId ? 202 : 422 : 200});
     }
@@ -186,7 +213,12 @@ export function automaticUpdates(db,env,send=fetch,clock=Date.now) {
           (report.budgetYen!==engine.budget || report.modelVersion!==engine.modelVersion) ? "configuration_changed" :
             await unavailable(revision,true);
         if (reason) report.reason=reason;
-        else await collect(report,guard,key,candidates);
+        else {
+          const edition=base.editions[0];
+          const activeUrls=[...(edition?.automatic ?? []),...(edition?.support ?? []).flatMap(s=>s.also)];
+          await provider.collect({report,guard,key,candidates,clock,repo,revision,account,engine,master,
+            modify,env,send,activeUrls});
+        }
       } catch { report.reason="更新処理を完了できませんでした。"; }
       await modify(repo,revision,data=>{
         const live=data.automaticRuns[0];
@@ -195,56 +227,23 @@ export function automaticUpdates(db,env,send=fetch,clock=Date.now) {
         delete final.progress;
         if (expired(final)) final.reason="タイムアウト";
         if (final.reason) {
+          // A removal must remain discoverable until it is committed with the edition.
+          final.cache=live.cache ?? {};
           final.status="failed";
           for (const cand of candidates) final.results[cand.rowIndex].reason="更新中断のため見送り";
         } else {
           decide(data,final,candidates);
-          final.status=final.adopted ? "completed" : !final.results.length ? "empty" :
+          final.status=final.edition ? "completed" : !final.results.length ? "empty" :
             final.results.some(r=>r.reason==="採用済み・変更なし") ? "unchanged" : "skipped";
+        }
+        for (const summary of final.providers ?? []) {
+          const rows=final.results.filter(r=>r.source===summary.source);
+          summary.adopted=rows.filter(r=>r.delta!==undefined).length;
+          summary.held=rows.filter(r=>!r.reason.startsWith("採用")).length;
         }
         data.automaticRuns=[final];
         return true;
       });
-    }
-
-    async function collect(report,guard,key,candidates) {
-      const now=clock();
-      const suggestions=[];
-      for (const [i,goal] of goals.entries()) {
-        const saved=await modify(repo,revision,data=>{
-          const live=data.automaticRuns[0];
-          if (live?.id!==report.id || live.status!=="running") return false;
-          live.progress="攻略情報を検索中 "+(i+1)+" / "+goals.length+"（"+goalLabel[goal]+"）";
-          live.reservedYen=report.reservedYen;
-          return true;
-        });
-        if (!saved || !await account.current(guard)) { report.reason="stopped"; return; }
-        const grounded=await engine.ground(goal,master,key+goal,guard);
-        report.reservedYen+=grounded.reservedYen ?? 0;
-        if (grounded.usage) (report.usage ??= []).push({goal,...grounded.usage});
-        if (grounded.searchSuggestion) suggestions.push({goal,renderedContent:grounded.searchSuggestion});
-        if (grounded.errorKind) {
-          report.results.push({goal,reason:grounded.errorKind});
-          report.reason=grounded.errorKind;
-          if (suggestions.length) report.searchSuggestions=suggestions;
-          return;
-        }
-        for (const item of grounded.items) {
-          if (item.reason) {
-            report.results.push({goal,...(item.url ? {url:item.url}:{}),
-              ...(item.domain ? {domain:item.domain}:{}),
-              ...(item.title ? {title:item.title}:{}),
-              ...(item.position ? {position:item.position}:{}),reason:item.reason});
-          } else {
-            const rowIndex=report.results.length;
-            const domains=[...new Set(item.sources.map(s=>s.domain))];
-            report.results.push({goal,url:item.sources[0].url,domain:item.sources[0].domain,
-              domains,title:item.sources[0].title,position:item.rule.position,reason:"見送り"});
-            candidates.push({rowIndex,rule:item.rule,sources:item.sources,checked:now});
-          }
-        }
-      }
-      if (suggestions.length) report.searchSuggestions=suggestions;
     }
 
     return {request,process};

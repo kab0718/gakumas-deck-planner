@@ -28,7 +28,7 @@ function UsageDetails({usage}: {usage: Usage}) {
   return <small>
     {usage.freeTierExceeded && "無料枠超過の記録あり ・ "}
     {usage.tavilyCredits!==undefined && "Tavily "+formatAmount(usage.tavilyCredits)+"クレジット ・ "}
-    {usage.youtubeQuota!==undefined && "YouTube "+usage.youtubeQuota+"ユニット ・ "}
+    {usage.youtubeQuota!==undefined && "YouTube "+usage.youtubeQuota+"回 ・ "}
     {(usage.inputTokens!==undefined || usage.outputTokens!==undefined) &&
       "Gemini 入力 "+(usage.inputTokens ?? "不明")+" / 出力 "+(usage.outputTokens ?? "不明")+" トークン ・ "}
     単価換算 {usage.calculatedYen===undefined ? "不明" : Number.isFinite(usage.calculatedYen) ? formatAmount(usage.calculatedYen)+"円" : "不明"} ・
@@ -59,7 +59,12 @@ type State = Knowledge & {
   automation?: { runs:(RefreshRun & {
     goal?:Goal; reservedYen:number; usage?:(Usage & {goal:Goal})[];
     searchSuggestions?:{goal:Goal; renderedContent:string}[];
-    results:{goal?:Goal; url?:string; domain?:string; domains?:string[]; title?:string; position?:string; reason:string}[];
+    withdrawn?:number;
+    providers?:{source:string; discovered:number; duplicates:number; analyzed:number; held?:number; adopted?:number;
+      errorKind?:string; usage:Usage; diagnostics?:{elapsedMs:number; searchCalls:number; videoCalls:number; matched:number};
+      searchCredits?:number; extractCredits?:number}[];
+    results:{source?:string; delta?:number; detail?:string; cardId?:string; planId?:string; minPLv?:number;
+      publishedAt?:string; goal?:Goal; url?:string; domain?:string; domains?:string[]; title?:string; position?:string; reason:string}[];
   })[] };
   previous: { id: number; created_at: string }[];
   updates: Draft[];
@@ -87,7 +92,7 @@ const errorKindLabel: Record<string, string> = {
   stopped:"停止中", unverified_source:"出典を確認できません", timeout: "タイムアウト", rate_limit: "API利用制限（429）", fetch_error: "取得失敗",
   payment_required: "Gemini API 前払い残高不足（HTTP 402）",
   missing_search_suggestions: "検索サジェストが取得できません", invalid_search_suggestions: "検索サジェストが不正です",
-  invalid_input: "形式不備", unknown_card: "不明カード", ai_disabled: "AI無効",
+  quota_exceeded:"割当上限に到達", invalid_input: "形式不備", unknown_card: "不明カード", ai_disabled: "AI無効",
   billing_unknown: "課金結果不明", budget_exceeded:"予算超過", estimate_unknown:"費用見積不能",
   configuration_changed:"解析設定変更", url_mismatch:"URL不一致", goal_mismatch:"目標不一致",
 };
@@ -301,7 +306,7 @@ export function KnowledgePanel({ producerLevel, current, selection, apply, refre
         <button className="primary" disabled={!refreshState.master || !!refreshState.disabled || running ||
           refreshState.checking || refreshState.sending || refreshState.saving || !!refreshState.warning} onClick={startRefresh}>攻略情報を更新</button>
       </div>
-      <p>Google 検索グラウンディングで選抜安定・本戦高評価の攻略情報を調べ、独立した複数サイトで確認できた情報を次の編成に反映します。</p>
+      <p>Tavily と YouTube で選抜安定・本戦高評価の攻略情報を探し、根拠と条件を確認できたものを次の編成に反映します。</p>
       <p role="status">{refreshState.sending ? "受付中…" : refreshState.warning ? refreshState.warning :
         refreshState.saving ? "配信版を端末で確認中…" :
         !refreshState.master ? "更新状況を確認中…" : !last ? "まだ更新していません。" :
@@ -323,12 +328,26 @@ export function KnowledgePanel({ producerLevel, current, selection, apply, refre
       </div>}
       {latestRun && <details className="refresh-results">
         <summary>直近の更新結果・出典と判定理由（{date(latestRun.started)} ・ 予約額 {latestRun.reservedYen}円）</summary>
+        {!!latestRun.withdrawn && <p>出典の訂正・削除などにより {latestRun.withdrawn} 件の補正を解除しました。</p>}
+        {latestRun.providers?.map(p=><div key={p.source}>
+          <strong>{p.source}</strong> ・ 発見 {p.discovered} ・ 重複 {p.duplicates} ・ 解析 {p.analyzed}
+          {p.held!==undefined && <> ・ 保留 {p.held} ・ 採用 {p.adopted}</>}
+          {p.errorKind && <> ・ {errorKindLabel[p.errorKind] ?? p.errorKind}</>}
+          {p.diagnostics && <div>検索 {p.diagnostics.searchCalls}回 ・ 動画情報 {p.diagnostics.videoCalls}回 ・ 照合済み {p.diagnostics.matched}件 ・ {p.diagnostics.elapsedMs}ms</div>}
+          {p.searchCredits!==undefined && <div>検索 {p.searchCredits} ・ 本文取得 {p.extractCredits ?? 0} クレジット</div>}
+          <div><UsageDetails usage={p.usage}/></div>
+        </div>)}
         {latestRun.usage?.map(usage=><div key={usage.goal}>{(goals[usage.goal] ?? usage.goal)+" ・ "}<UsageDetails usage={usage}/></div>)}
         {!latestRun.results.length && <p>該当する候補はありませんでした。</p>}
         {latestRun.results.map((v,i)=><p key={i}>{v.goal && goals[v.goal]+" ・ "}{errorKindLabel[v.reason] ?? v.reason}
           {v.domains?.length ? " ・ "+v.domains.join(" / ") : v.domain ? " ・ "+v.domain : ""}
           {v.url && <> ・ <a href={v.url} target="_blank" rel="noreferrer">{v.title ?? v.url}</a></>}
-          {v.position && " ・ "+v.position}</p>)}
+          {v.publishedAt && " ・ "+date(v.publishedAt)}
+          {v.position && " ・ "+v.position}
+          {v.cardId && <> ・ {cards.find(c=>c.id===v.cardId)?.name ?? v.cardId} ・ {v.planId && plans[v.planId]}</>}
+          {v.minPLv && " ・ PLv"+v.minPLv+"以上"}
+          {v.detail && " ・ "+v.detail}
+          {v.delta!==undefined && <> ・ 条件一致時 {v.delta>0 ? "+":""}{v.delta}</>}</p>)}
       </details>}
     </section>}
 
