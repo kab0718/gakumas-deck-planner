@@ -13,5 +13,5 @@
 
 - [割当表](https://developers.google.com/youtube/data/determine_quota_cost) に従い、関連度順・新着順の検索は各1回、詳細照会は最大1回。検索と詳細は別枠で、`usage.youtubeQuota` は試行回数の合計。個別に `diagnostics.searchCalls`、`videoCalls` を確認する。日次残量は Cloud Console と照合する。削除・非公開・対象外・訂正は `removedUrls` で通知する。割当超過・429・通信障害では自動再送しない。
 - [Gemini の公開 YouTube URL 入力](https://ai.google.dev/gemini-api/docs/video-understanding) と [GenerateContent の動画区間](https://ai.google.dev/api/generate-content) を使用する。認識済み映像がある場合だけ `analyze({prompt,parts})` を呼ぶ。呼び出し元で countTokens と生成結果の VIDEO トークン、予算予約を検査する。1操作で生成は最大2回。不鮮明な箇所の再解析は指定時刻の前3秒・後4秒、4fps、別予約で行う。
-- 絶対秒・画面中心座標（各軸の許容差0.035）・文脈・助っ人表示が一致する1件だけを候補にする。理由、必要Lv、投稿者PLv、最低PLv、メモリーレンタル条件を分ける。縛りを表せない場合、未所持例、イベント限定、矛盾、曖昧な照合は保留する。画像の一致度と次点差は精度の実測値ではない。
+- 解説の整数秒から次の秒の直前までのフレーム（小数秒を保持）で、画面中心座標（各軸の許容差0.035）・文脈・助っ人表示が一致する1件だけを候補にする。理由、必要Lv、投稿者PLv、最低PLv、メモリーレンタル条件を分ける。縛りを表せない場合、未所持例、イベント限定、矛盾、曖昧な照合は保留する。画像の一致度と次点差は精度の実測値ではない。
 - `npm run test:cloud` で模擬応答を検証する。#8 の実接続では動画ごとに経過時間（`diagnostics.elapsedMs` は検索を含む操作単位）、正解ラベルに対する一致数・誤認数・保留数、台帳の実測入出力トークン、予約額、通常価格換算額、請求書で確認した実額を分けて記録する。未確認の実額は空欄とする。実動画での精度、費用、本番キーの設定は未検証。
