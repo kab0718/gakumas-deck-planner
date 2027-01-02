@@ -113,7 +113,7 @@ test("検索の一部失敗時も他の取得結果を利用",async()=>{
   assert.equal(out.usage.tavilyCredits,11);
 });
 
-test("条件不足の本文も変更がなければ再解析しない。撤回は前回の候補に限定",async()=>{
+test("条件不足の本文も変更がなければ再解析しない。撤回時に前回の候補を破棄",async()=>{
   const pending=setup({parsed:{}});
   const {cache}=await pending.run();
   const next=await pending.run({key:"next",previous:cache});
@@ -140,7 +140,8 @@ test("期間限定のタイトル・本文は送信前に保留し、前回の�
       assert.equal(result.analyzed,0);
       assert.equal(result.candidates,0);
       assert.match(result.items[0].reason,/期間限定/);
-      assert.deepEqual(result.removedUrls,previous===accepted.cache ? [article.url]:[]);
+      const url=options.results?.[0].url ?? article.url;
+      assert.deepEqual(result.removedUrls,previous===accepted.cache ? [...new Set([url,article.url])]:[]);
       if (previous===accepted.cache) assert.deepEqual(result.cache.rows,[]);
       if (options.results) assert.equal(queries.length,6);
     }
@@ -159,4 +160,27 @@ test("単独検証には本文と要約の両方で比較を示す同じ数値�
     const result=await setup({content:text+source,parsed}).run();
     assert.equal(result.items[0].kind,expected);
   }
+});
+
+test("本文が撤回通知だけになっても記事IDで現行版・キャッシュの別URLを失効させる",async()=>{
+  const accepted=await setup().run();
+  const url=article.url+"/ja";
+  const support=article.url+"/en";
+  const other="https://note.com/author/n/n111111";
+  const results=[{...article,url:url+"?utm_source=test"}];
+  const activeUrls=[support,other,support,"https://www.youtube.com/watch?v=abcdefghijk"];
+  for (const previous of [accepted.cache,undefined]) {
+    const {run,queries}=setup({results,content:"記事を撤回します"});
+    const out=await run({previous,activeUrls});
+    assert.deepEqual(new Set(out.removedUrls),new Set([url,support,...(previous ? [article.url]:[])]));
+    assert.deepEqual(out.cache.rows,[]);
+    assert.equal(out.analyzed,0);
+    assert.deepEqual(queries.at(-1).urls,[url]);
+  }
+  for (const options of [{content:null,failed:[{url,status_code:404}]},{content:"期間限定です"}]) {
+    const out=await setup({results,...options}).run({activeUrls});
+    assert.deepEqual(out.removedUrls,[url,support]);
+  }
+  const failed=await setup({results,content:null}).run({activeUrls});
+  assert.deepEqual(failed.removedUrls,[]);
 });
