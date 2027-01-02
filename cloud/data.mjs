@@ -1,4 +1,4 @@
-import {imageReader} from "./images.mjs";
+import {imageReader,validBucket,validId} from "./images.mjs";
 import {automaticUpdates} from "./automatic.mjs";
 import {policy} from "./gemini.mjs";
 import {taskDispatcher} from "./tasks.mjs";
@@ -24,9 +24,17 @@ export function createDatabase(){
 export function createApi(db=createDatabase(),auth=new GoogleAuth({
   scopes:["https://www.googleapis.com/auth/devstorage.read_only"]}),
   revision=process.env.PRIVATE_VERSION,sha=process.env.PRIVATE_SHA256,dispatch=taskDispatcher(),extractor,updates,
-  images=imageReader(auth,process.env.PRIVATE_IMAGE_BUCKET,revision,"display",process.env.DISPLAY_MANIFEST_SHA256)) {
+  images) {
   if ((revision || sha) && (!/^[a-f0-9]{40}$/.test(revision) || !/^[a-f0-9]{64}$/.test(sha)))
     throw Error("Invalid private master configuration");
+  if (images===undefined) {
+    const bucket=process.env.PRIVATE_IMAGE_BUCKET, manifest=process.env.DISPLAY_MANIFEST_SHA256;
+    if (bucket && !validBucket(bucket)) throw Error("Invalid private image configuration");
+    if (manifest) {
+      images=imageReader(auth,bucket,revision,"display",manifest);
+      if (!images) throw Error("Invalid private image configuration");
+    }
+  }
   function services(meta,cards,idols,seed=[]) {
     const master={revision:meta.version,cards:index(cards),idols:index(idols)};
     const sync=createSync([master],db,meta.version===version ? "cloud":"personal",
@@ -119,7 +127,8 @@ export function createApi(db=createDatabase(),auth=new GoogleAuth({
       const site=req.headers["sec-fetch-site"];
       if (site && site!=="same-origin") return res.writeHead(403).end();
       const match=path.match(/^\/api\/images\/private\/([a-f0-9]{40})\/([a-z0-9_-]+|index\.json)$/);
-      if (!match || match[1]!==revision) return res.writeHead(404).end();
+      if (!match || match[1]!==revision || (match[2]!=="index.json" && !validId(match[2])))
+        return res.writeHead(404).end();
       if (!images) {
         if (match[2]!=="index.json") return res.writeHead(404).end();
         res.setHeader("Content-Type","application/json");

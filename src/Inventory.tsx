@@ -16,7 +16,7 @@ import {
   type InventorySort,
 } from "./inventory-helpers.ts";
 import type { Owned, Profile } from "./profile.ts";
-import { Cover, Icon, Level, LimitBreakOptions, hasLocalPersonalImages, usePrivateImagesAvailable } from "./ui.tsx";
+import { Cover, Icon, Level, LimitBreakOptions, hasLocalPersonalImages, usePrivateImages } from "./ui.tsx";
 
 type Props = { profile: Profile; update: (next: Profile) => void; done: () => void };
 type UndoState = { profile: Profile; label: string };
@@ -33,7 +33,8 @@ function readImagePref(): boolean {
 
 export function Inventory({ profile, update, done }: Props) {
   const { owned, lastSelection: s } = profile;
-  const privateImagesAvailable = usePrivateImagesAvailable();
+  const privateImages = usePrivateImages();
+  const privateImagesAvailable = useMemo(() => cards.some(c => privateImages.has(c.id)), [privateImages]);
   const localImagesAvailable = hasLocalPersonalImages();
   const [showImages, setShowImages] = useState(readImagePref);
   const [query, setQuery] = useState("");

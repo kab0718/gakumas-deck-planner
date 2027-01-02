@@ -51,20 +51,21 @@ function FallbackBadge({ id, name }: { id: string; name: string }) {
 
 const AvailableImages=createContext(new Set<string>());
 const imageBase=()=>"/api/images/private/"+personal?.version+"/";
-export function usePrivateImagesAvailable() {
-  return useContext(AvailableImages).size>0;
+export function usePrivateImages() {
+  return useContext(AvailableImages);
 }
 
 export function PrivateImages({children}:{children:ReactNode}) {
   const [ids,setIds]=useState(new Set<string>());
   useEffect(()=>{
-    if (import.meta.env.MODE!=="cloud" || !personal) return;
+    if (import.meta.env.MODE!=="cloud" || !personal || !/^[a-f0-9]{40}$/.test(personal.version)) return;
     const controller=new AbortController();
     void fetch(imageBase()+"index.json",{signal:controller.signal,cache:"no-store",redirect:"error"})
       .then(async response=>{
         if (!response.ok) return;
         const list=await response.json();
-        if (Array.isArray(list)) setIds(new Set(list));
+        if (!controller.signal.aborted && Array.isArray(list))
+          setIds(new Set(list.filter((item): item is string => typeof item==="string")));
       }).catch(()=>{}); // Images are optional, including offline.
     return ()=>controller.abort();
   },[]);
@@ -73,6 +74,7 @@ export function PrivateImages({children}:{children:ReactNode}) {
 
 export function Thumbnail({ id, name, hideImage = false }: { id: string; name: string; hideImage?: boolean }) {
   const [failed, setFailed] = useState(false);
+  useEffect(() => { setFailed(false); }, [id, hideImage]);
   const approved = useContext(AvailableImages).has(id);
   if (import.meta.env.MODE==="cloud" && approved && !hideImage && !failed)
     return <img className="cover" src={imageBase()+encodeURIComponent(id)} alt={name} loading="lazy"
