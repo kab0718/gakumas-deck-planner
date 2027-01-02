@@ -14,9 +14,15 @@ const paths = {
   tune: "M4 7h5m4 0h7M4 17h10m4 0h2M9 4v6h4V4zM14 14v6h4v-6z",
   chevron: "M6 9l6 6 6-6",
   plus: "M12 5v14M5 12h14",
+  settings: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z",
+  cloud: "M6.5 19h11a4.5 4.5 0 0 0 .9-8.9A6 6 0 0 0 7 8.5 4 4 0 0 0 6.5 19z",
+  cloudOff: "M2 2l20 20 M9.3 5.2A6 6 0 0 1 18.4 10.1 4.5 4.5 0 0 1 21 17.5 M17.5 19h-11a4 4 0 0 1-.5-8",
+  sync: "M21 12a9 9 0 0 0-15.5-6.3L3 8m0-5v5h5 M3 12a9 9 0 0 0 15.5 6.3L21 16m0 5v-5h-5",
+  alert: "M12 9v4m0 4h.01M10.3 3.9 1.8 18.2A2 2 0 0 0 3.5 21h17a2 2 0 0 0 1.7-2.8L13.7 3.9a2 2 0 0 0-3.4 0z",
+  device: "M7 3h10a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z M12 18h.01",
 };
-export function Icon({ name }: { name: keyof typeof paths }) {
-  return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+export function Icon({ name, className }: { name: keyof typeof paths; className?: string }) {
+  return <svg className={className} width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
     strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name]}/></svg>;
 }
 

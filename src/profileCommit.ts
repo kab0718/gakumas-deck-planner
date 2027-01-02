@@ -9,7 +9,7 @@ export function sameProfileData(a: Profile, b: Profile) {
 export function createProfileCommitter(hooks: {
   getLatest: () => Profile;
   setLatest: (next: Profile) => void;
-  persist: (profile: Profile, sync?: Snapshot | null) => Promise<void>;
+  persist: (profile?: Profile, sync?: Snapshot | null) => Promise<void>;
 }) {
   let queue = Promise.resolve();
   function enqueue<T>(task: () => Promise<T>): Promise<T> {
@@ -19,6 +19,12 @@ export function createProfileCommitter(hooks: {
   }
 
   return {
+    whenIdle() {
+      return queue;
+    },
+    syncBase(base: Snapshot | null) {
+      return enqueue(() => hooks.persist(undefined, base));
+    },
     edit(next: Profile) {
       const key = hooks.getLatest().knowledgeKey;
       const merged: Profile = next.knowledgeKey === key ? next : { ...next, knowledgeKey: key };

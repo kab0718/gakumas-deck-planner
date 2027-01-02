@@ -3,6 +3,11 @@ import { idols, cards, cardFor, goals, idolFor, plans, version, type Goal } from
 import { applicability, validKnowledge, type Knowledge, type Rule } from "./knowledge.ts";
 import { suggestionSrcDoc, validSearchSuggestion } from "./groundingSuggestion.ts";
 import { inProgress, type RefreshRun, type RefreshState } from "./knowledgeRefresh.ts";
+import {
+  destructiveActionCopy,
+  sameDestructiveAction,
+  type DestructiveKnowledgeAction,
+} from "./knowledgeConfirm.ts";
 import type { Usage } from "../backend/knowledge.ts";
 import type { Selection } from "./profile.ts";
 
@@ -110,7 +115,7 @@ function Citation({ rule, producerLevel, memoryRental }: { rule: Rule; producerL
   const result = applicability(rule,{producerLevel,memoryRental});
   const hasPLvFields = [rule.minPLv,rule.unlockKind,rule.unlockName,rule.rentalPLv,rule.targetMaster].some(v=>v!==undefined);
   return <div className="citation">
-    <b>{cardFor(rule.cardId)?.name ?? "不明なカード"} Lv{rule.minLevel}〜　{rule.direction === "recommend" ? "推奨 +1" : "注意 −1"}</b>
+    <b>{cardFor(rule.cardId)?.name ?? "不明なカード"} Lv{rule.minLevel}〜　{rule.direction === "recommend" ? "推奨" : "注意"}</b>
     <small>{plans[rule.planId] ?? rule.planId} ・ {goals[rule.goal] ?? rule.goal} ・ {rule.slot === "helper" ? "助っ人" : "自前"}</small>
     {rule.idolId && <small>{idolFor(rule.idolId)?.title ?? rule.idolId}</small>}
     {rule.minAwakening !== undefined && <small>才能開花 {rule.minAwakening}以上</small>}
@@ -127,11 +132,35 @@ function Citation({ rule, producerLevel, memoryRental }: { rule: Rule; producerL
         {rule.targetMaster && <span title={rule.targetMaster}>{detail ? " ・ " : ""}対象版 {rule.targetMaster.slice(0,12)}</span>}
       </small>;
     })()}
-    <small>PLv判定　{result.status} ・ {result.reason}{!result.applies && "（補正なし）"}</small>
+    <small>PLv判定　{result.status} ・ {result.reason}{!result.applies && "（未適用）"}</small>
     <p>{rule.reason}</p>
     <small>{rule.sourceId ? <a href={rule.sourceId} target="_blank" rel="noreferrer">{rule.title}</a> : rule.title} ・ {rule.position}</small>
     {rule.sourceId && <small>{rule.sourceId}</small>}
     {rule.checkedAt && <small>確認 {date(rule.checkedAt)}{stale(rule.checkedAt) && " ・ 要確認"}</small>}
+  </div>;
+}
+
+function ConfirmBox({
+  action,
+  busy,
+  onCancel,
+  onConfirm,
+}: {
+  action: DestructiveKnowledgeAction;
+  busy: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  const copy = destructiveActionCopy(action);
+  return <div className="confirm-box" role="region" aria-label={copy.heading}>
+    <p><b>{copy.heading}</b></p>
+    <p>{copy.detail}</p>
+    <div className="inline-actions">
+      <button type="button" disabled={busy} onClick={onCancel}>キャンセル</button>
+      <button type="button" className="danger" disabled={busy} onClick={onConfirm}>
+        {busy ? "処理中…" : copy.confirmLabel}
+      </button>
+    </div>
   </div>;
 }
 
@@ -156,12 +185,13 @@ export function KnowledgePanel({ producerLevel, current, selection, apply, refre
   const [minPLvInput, setMinPLvInput] = useState("");
   const [unlockKind, setUnlockKind] = useState("");
   const [message, setMessage] = useState("");
-  const [removeId,setRemoveId]=useState("");
+  const [confirmAction, setConfirmAction] = useState<DestructiveKnowledgeAction>();
   const [selectedSources, setSelectedSources] = useState<number[]>([]);
   const [forceRun, setForceRun] = useState(false);
   const requestId = useRef(crypto.randomUUID());
   const runRequestId = useRef(crypto.randomUUID());
   const retryKeys = useRef(new Map<string, string>());
+  const inFlight = useRef(false);
   const candidates = cards.filter(c => c.plan === "any" || c.plan === plan);
   const chosen = candidates.find(c => c.id === card) ?? candidates[0];
   const partnerCandidates = candidates.filter(c => c.id !== chosen.id);
@@ -187,10 +217,12 @@ export function KnowledgePanel({ producerLevel, current, selection, apply, refre
   }
 
   async function run(fn: () => Promise<void>) {
+    if (inFlight.current) return false;
+    inFlight.current = true;
     setError(""); setMessage(""); setBusy(true);
-    try { await fn(); }
-    catch (err) { setError((err instanceof Error ? err.message : "更新に失敗しました。") + " 端末の適用版は維持しています。"); }
-    finally { setBusy(false); }
+    try { await fn(); return true; }
+    catch (err) { setError((err instanceof Error ? err.message : "更新に失敗しました。") + " 端末の適用版は維持しています。"); return false; }
+    finally { inFlight.current = false; setBusy(false); }
   }
 
   useEffect(() => { void run(refresh); }, []);
@@ -209,13 +241,34 @@ export function KnowledgePanel({ producerLevel, current, selection, apply, refre
   }, [data, busy, error]);
 
   function publish(route: string, patch = {}) {
-    void run(async () => {
+    return run(async () => {
       const next: State = await request(route, { base: data?.version, ...patch });
       if (!validKnowledge(next)) throw Error("取得したデータを検証できませんでした。");
       setData(next);
       try { await apply(next); } finally { checkRefresh(); }
       setMessage("承認済みの版を端末に保存しました。");
     });
+  }
+
+  async function executeConfirmed(action: DestructiveKnowledgeAction) {
+    const copy = destructiveActionCopy(action);
+    if (action.kind === "remove-rule") {
+      const ok = await publish(copy.route, { sourceId: action.sourceId });
+      if (ok) setConfirmAction(undefined);
+      return;
+    }
+    const ok = await run(async () => {
+      const next: State = await request(copy.route, {});
+      if (!validKnowledge(next)) throw Error("取得したデータを検証できませんでした。");
+      setData(next);
+      if (action.kind === "remove-source") {
+        setSelectedSources(prev => prev.filter(id => id !== action.sourceId));
+        setMessage(`情報源「${action.title}」を削除しました。`);
+      } else {
+        setMessage(`受付 #${action.draftId} を取り下げました。`);
+      }
+    });
+    if (ok) setConfirmAction(undefined);
   }
 
   function toggleSource(id: number) {
@@ -230,7 +283,7 @@ export function KnowledgePanel({ producerLevel, current, selection, apply, refre
   return <main className="knowledge">
     <div className="heading"><h1>攻略情報</h1><button disabled={busy} onClick={() => {checkRefresh();void run(refresh);}}>状態を確認</button></div>
     <p>
-      端末で適用中　{current ? "v" + current.version + " ・ " + current.rules.length + "件" : "補正なし"}
+      端末で適用中　{current ? "v" + current.version + " ・ " + current.rules.length + "件" : "未適用"}
       　／　{!canRun ? "手入力のみ（外部AI無効）" : extractor?.aiEnabled
         ? `Gemini API有効（${extractor.modelVersion} ・ ${extractor.maxCostYen==="unlimited" ? "累積上限なし" : "累積上限 ¥"+extractor.maxCostYen} ・ 1回${maxPerRun}件まで）`
         : `外部AI無効（オフライン検証 ・ 上限0円 ・ 1回${maxPerRun}件まで）`}
@@ -341,28 +394,29 @@ export function KnowledgePanel({ producerLevel, current, selection, apply, refre
       {!!sources.length && <div className="source-list">
         {sources.map(src => {
           const checked = activeSelected.includes(src.id);
+          const sourceAction: DestructiveKnowledgeAction = { kind: "remove-source", sourceId: src.id, title: src.title };
+          const confirming = sameDestructiveAction(confirmAction, sourceAction);
           return <div className={"source-row" + (checked ? " checked" : "")} key={src.id}>
-            <label className="source-pick">
-              {canRun && <input type="checkbox" checked={checked}
-                disabled={!checked && activeSelected.length >= maxPerRun}
-                onChange={() => toggleSource(src.id)}/>}
-              <span>
-                <b>{src.title}</b>
-                <small>{src.kind === "youtube" ? "YouTube" : "記事"} ・ {goals[src.goal]} ・ 状態: {sourceStatusLabel[src.status]}{src.errorKind ? `（${errorKindLabel[src.errorKind] ?? src.errorKind}）` : ""}</small>
-                <small><a href={src.url} target="_blank" rel="noreferrer">{src.url}</a></small>
-                <small>
-                  確認: {src.lastCheckedAt ? date(src.lastCheckedAt) : "未確認"}{stale(src.lastCheckedAt) && "（要確認）"}
-                  　/　反映: {src.lastAppliedAt ? date(src.lastAppliedAt) : "未反映"}
-                  {!src.fingerprint && src.lastCheckedAt && " ・ 変更検知不明"}
-                </small>
-                {src.error && <small role="alert">{src.error}</small>}
-              </span>
-            </label>
-            <button className="link" disabled={busy} onClick={() => run(async () => {
-              const next: State = await request("/sources/" + src.id + "/remove", {});
-              if (!validKnowledge(next)) throw Error("取得したデータを検証できませんでした。");
-              setData(next);
-            })}>削除</button>
+            <div className="source-row-main">
+              <label className="source-pick">
+                {canRun && <input type="checkbox" checked={checked}
+                  disabled={!checked && activeSelected.length >= maxPerRun}
+                  onChange={() => toggleSource(src.id)}/>}
+                <span>
+                  <b>{src.title}</b>
+                  <small>{src.kind === "youtube" ? "YouTube" : "記事"} ・ {goals[src.goal]} ・ 状態: {sourceStatusLabel[src.status]}{src.errorKind ? `（${errorKindLabel[src.errorKind] ?? src.errorKind}）` : ""}</small>
+                  <small><a href={src.url} target="_blank" rel="noreferrer">{src.url}</a></small>
+                  <small>
+                    確認: {src.lastCheckedAt ? date(src.lastCheckedAt) : "未確認"}{stale(src.lastCheckedAt) && "（要確認）"}
+                    　/　反映: {src.lastAppliedAt ? date(src.lastAppliedAt) : "未反映"}
+                    {!src.fingerprint && src.lastCheckedAt && " ・ 変更検知不明"}
+                  </small>
+                  {src.error && <small role="alert">{src.error}</small>}
+                </span>
+              </label>
+              {!confirming && <button type="button" className="link" disabled={busy} onClick={() => setConfirmAction(sourceAction)}>削除</button>}
+            </div>
+            {confirming && <ConfirmBox action={sourceAction} busy={busy} onCancel={() => setConfirmAction(undefined)} onConfirm={() => void executeConfirmed(sourceAction)}/>}
           </div>;
         })}
       </div>}
@@ -449,7 +503,7 @@ export function KnowledgePanel({ producerLevel, current, selection, apply, refre
             <label>相方の最低Lv<input type="number" name="partnerLevel" min={1} max={activePartner?.max ?? 60} defaultValue={1} required={!!activePartner}/></label>
             <label>相方の最低上限解放<input type="number" name="partnerBreak" min={0} max={4}/></label>
           </details>}
-          <label>評価<select name="direction"><option value="recommend">推奨 +1</option><option value="caution">注意 −1</option></select></label>
+          <label>評価<select name="direction"><option value="recommend">推奨</option><option value="caution">注意</option></select></label>
           <label>根拠<textarea name="reason" required maxLength={500} rows={3}/></label>
           <button className="primary" disabled={busy || !data}>下書きを検査</button>
         </form>
@@ -504,6 +558,12 @@ export function KnowledgePanel({ producerLevel, current, selection, apply, refre
           {!data?.updates.length && <p>下書きはありません。</p>}
           {data?.updates.map(item => {
             const previous = data.rules.find(r => r.sourceId === item.rule.sourceId);
+            const cardName = cardFor(item.rule.cardId)?.name ?? item.rule.cardId;
+            const dismissAction: DestructiveKnowledgeAction | undefined =
+              item.status === "failed" || item.status === "pending"
+                ? { kind: "dismiss-draft", draftId: item.id, status: item.status, title: item.rule.title, cardName }
+                : undefined;
+            const confirmingDismiss = dismissAction ? sameDestructiveAction(confirmAction, dismissAction) : false;
             return <div className="observation" key={item.id}>
               <small>受付 #{item.id}{item.runId ? `（バッチ #${item.runId}）` : ""} ・ {date(item.checkedAt)}</small>
               {!previous && item.status==="pending" && <p>追加候補</p>}
@@ -512,23 +572,20 @@ export function KnowledgePanel({ producerLevel, current, selection, apply, refre
               {item.status === "queued" ? <p>検査待ち</p> : item.status === "failed" ?
                 <><p role="alert">{item.errorKind ? `[${errorKindLabel[item.errorKind] ?? item.errorKind}] ` : ""}{item.problem}</p>
                   <div className="inline-actions">
-                    <button disabled={busy} onClick={() => run(async () => {
+                    <button type="button" disabled={busy} onClick={() => void run(async () => {
                       await request("/" + item.id + "/retry", {}); await refresh();
                     })}>再試行</button>
-                    <button disabled={busy} onClick={() => run(async () => {
-                      const next: State = await request("/" + item.id + "/dismiss", {});
-                      if (!validKnowledge(next)) throw Error("取得したデータを検証できませんでした。");
-                      setData(next);
-                    })}>取り下げる</button>
-                  </div></> :
-                <div className="inline-actions">
-                  <button disabled={busy} className="primary" onClick={() => publish("/" + item.id + "/approve")}>採用して反映</button>
-                  <button disabled={busy} onClick={() => run(async () => {
-                    const next: State = await request("/" + item.id + "/dismiss", {});
-                    if (!validKnowledge(next)) throw Error("取得したデータを検証できませんでした。");
-                    setData(next);
-                  })}>取り下げる</button>
-                </div>}
+                    {!confirmingDismiss && dismissAction && <button type="button" disabled={busy} onClick={() => setConfirmAction(dismissAction)}>取り下げる</button>}
+                  </div>
+                  {confirmingDismiss && dismissAction && <ConfirmBox action={dismissAction} busy={busy} onCancel={() => setConfirmAction(undefined)} onConfirm={() => void executeConfirmed(dismissAction)}/>}
+                </> :
+                <>
+                  <div className="inline-actions">
+                    <button type="button" disabled={busy} className="primary" onClick={() => void publish("/" + item.id + "/approve")}>採用して反映</button>
+                    {!confirmingDismiss && dismissAction && <button type="button" disabled={busy} onClick={() => setConfirmAction(dismissAction)}>取り下げる</button>}
+                  </div>
+                  {confirmingDismiss && dismissAction && <ConfirmBox action={dismissAction} busy={busy} onCancel={() => setConfirmAction(undefined)} onConfirm={() => void executeConfirmed(dismissAction)}/>}
+                </>}
             </div>;
           })}
         </section>
@@ -537,15 +594,23 @@ export function KnowledgePanel({ producerLevel, current, selection, apply, refre
           <h2>{data ? "承認済み v" + data.version : "端末の承認済みメモ"}</h2>
           {data && <small>{data.publishedAt && "反映 " + date(data.publishedAt)}</small>}
           {data && data.version !== (current?.version ?? 0) &&
-            <button disabled={busy} onClick={() => run(() => apply(data))}>この版を端末に保存</button>}
-          {!(data ?? current)?.rules.length && <p>攻略補正なしで比較できます。</p>}
-          {(data ?? current)?.rules.map(r => <div className="observation" key={r.sourceId}>
-            <Citation producerLevel={producerLevel} memoryRental={selection.memoryRental} rule={r}/>
-            {data && (cloud && removeId!==r.sourceId ?
-              <button disabled={busy} onClick={()=>setRemoveId(r.sourceId)}>削除候補にする</button> :
-              <div>{cloud && <button disabled={busy} onClick={()=>setRemoveId("")}>削除を取り消す</button>}
-                <button disabled={busy} onClick={() => {setRemoveId("");publish("/remove", { sourceId: r.sourceId });}}>適用から外す</button></div>)}
-          </div>)}
+            <button disabled={busy} onClick={() => void run(() => apply(data))}>この版を端末に保存</button>}
+          {!(data ?? current)?.rules.length && <p>攻略情報なしで比較できます。</p>}
+          {(data ?? current)?.rules.map(r => {
+            const removeAction: DestructiveKnowledgeAction = {
+              kind: "remove-rule",
+              sourceId: r.sourceId,
+              title: r.title,
+              cardName: cardFor(r.cardId)?.name ?? r.cardId,
+            };
+            const confirmingRemove = sameDestructiveAction(confirmAction, removeAction);
+            return <div className="observation" key={r.sourceId}>
+              <Citation producerLevel={producerLevel} memoryRental={selection.memoryRental} rule={r}/>
+              {data && (!confirmingRemove ?
+                <button type="button" disabled={busy} onClick={() => setConfirmAction(removeAction)}>適用から外す</button> :
+                <ConfirmBox action={removeAction} busy={busy} onCancel={() => setConfirmAction(undefined)} onConfirm={() => void executeConfirmed(removeAction)}/>)}
+            </div>;
+          })}
           {!!data?.otherMasters?.length && !data.rules.length && <div className="observation">
             <small>他マスター版の承認済みメモを再検査して引き継ぎ下書きを作成できます（互換性のないカードは保留されます）。</small>
             <div className="inline-actions">{data.otherMasters.map(m => <button key={m.revision} disabled={busy} onClick={() => run(async () => {
