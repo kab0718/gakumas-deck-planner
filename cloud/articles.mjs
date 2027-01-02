@@ -6,7 +6,9 @@ import {parseBudget,readResponse,siteKey} from "./gemini.mjs";
 const hash=s=>createHash("sha256").update(s).digest("hex");
 const normalize=s=>s.normalize("NFKC").toLowerCase().replace(/[\s\p{P}\p{S}]/gu,"");
 const positive=s=>typeof s==="string" && /^[1-9]\d*$/.test(s) && Number.isSafeInteger(Number(s));
-const limited=/ここから先は|続きを(読むには|みるには)|有料記事|メンバーシップ限定|削除されました|非公開です|アクセス制限|ログインが必要|無断(利用|転載)禁止|AI学習禁止|転載元|期間限定イベント/i;
+const limited=/ここから先は|続きを(読むには|みるには)|有料記事|メンバーシップ限定|削除されました|非公開です|アクセス制限|ログインが必要|無断(利用|転載)禁止|AI学習禁止|転載元/i;
+const timeLimited=text=>/イベント限定|期間限定|イベント期間中|今季限定|今期限定|今シーズン限定|まで(?:のみ)?(?:有効|適用|限定)|有効期限|適用期間/.test(
+  text.normalize("NFKC").replace(/\s+/g,""));
 const plans={sense:"センス",logic:"ロジック",anomaly:"アノマリー"};
 
 function queries(master,previous) {
@@ -76,6 +78,26 @@ function promptFor(master,text) {
   ].join("\n");
 }
 
+// A date, card level or standalone score does not establish a measured comparison.
+function comparisonMetrics(text) {
+  const normalized=text.normalize("NFKC").replace(/[ \t]/g,"");
+  const values=new Set();
+  for (const sentence of normalized.split(/[。！？!?\r\n]/)) {
+    for (const match of sentence.matchAll(/(?<![\d.,])\d+(?:,\d{3})*(?:\.\d+)?(?:万点|点|%|pt|ポイント|倍)/gi)) {
+      const around=sentence.slice(Math.max(0,match.index-16),match.index+match[0].length+16);
+      if (/比較|増加|減少|上昇|低下|差|改善|伸び|向上/.test(around))
+        values.add(match[0].toLowerCase().replaceAll(",",""));
+    }
+  }
+  return values;
+}
+
+function evidenceKind(kind,reason,text) {
+  if (kind!=="verified") return kind;
+  const metrics=comparisonMetrics(reason);
+  return metrics.size && [...comparisonMetrics(text)].some(value=>metrics.has(value)) ? "verified":"recommendation";
+}
+
 const allowed=new Set(["modeId","goal","planId","slot","cardId","minLevel","minLimitBreak","direction","position","reason",...producerFields]);
 function candidate(parsed,source,master,text) {
   if (!["verified","recommendation","practice"].includes(parsed?.kind) || !parsed.rule) return;
@@ -94,10 +116,7 @@ function candidate(parsed,source,master,text) {
   const rule={...fields,url:source.url,title:source.title};
   if (problem(rule,master) || !text.includes(rule.position) || rule.position.length>80 || rule.reason.length>200 ||
       (rule.reason.length>=20 && text.includes(rule.reason))) return;
-  const numbers=rule.reason.match(/\d+/g) ?? [];
-  const verified=numbers.some(n=>text.includes(n)) && /比較|検証|増加|減少|上昇|低下|差/.test(rule.reason);
-  const kind=parsed.kind==="verified" && !verified ? "recommendation":parsed.kind;
-  return {...source,rule,kind};
+  return {...source,rule,kind:evidenceKind(parsed.kind,rule.reason,text)};
 }
 
 export async function discoverArticles({env,master,send=fetch,previous,analyze,current,now=Date.now(),account,guard,key}) {
@@ -148,6 +167,12 @@ export async function discoverArticles({env,master,send=fetch,previous,analyze,c
 
   const sources=new Map(),seen=[],fresh=[];
   const hold=(source,reason)=>report.items.push({...source,reason});
+  function holdLimited(source) {
+    // An older candidate may use a different URL for the same note ID.
+    const prior=cache.find(row=>row.id===source.id && row.item.rule);
+    if (prior) report.removedUrls.push(prior.item.url);
+    hold(source,"期間限定・適用期間を要確認");
+  }
   const denied=(env.ARTICLE_DENIED_HOSTS ?? "").split(",").map(h=>h.trim().toLowerCase()).filter(Boolean);
   try {
     for (const query of queries(master,cache)) {
@@ -164,7 +189,8 @@ export async function discoverArticles({env,master,send=fetch,previous,analyze,c
     const eligible=[];
     for (const source of sources.values()) {
       const host=new URL(source.url).hostname;
-      if (limited.test(source.title) || denied.some(d=>host===d || host.endsWith("."+d))) hold(source,"利用条件・閲覧制限");
+      if (timeLimited(source.title)) holdLimited(source);
+      else if (limited.test(source.title) || denied.some(d=>host===d || host.endsWith("."+d))) hold(source,"利用条件・閲覧制限");
       else eligible.push(source);
     }
     for (let i=0;i<eligible.length;i+=5) {
@@ -176,6 +202,7 @@ export async function discoverArticles({env,master,send=fetch,previous,analyze,c
           if (deleted.has(source.url)) report.removedUrls.push(source.url);
           hold(source,"削除・本文取得失敗"); continue;
         }
+        if (timeLimited(text)) { holdLimited(source); continue; }
         if (/訂正[:：]|撤回します|誤りでした/.test(text)) {
           if (cache.some(row=>row.item.url===source.url && row.item.rule && text.includes(master.cards[row.item.rule.cardId].name)))
             report.removedUrls.push(source.url);
@@ -203,7 +230,8 @@ export async function discoverArticles({env,master,send=fetch,previous,analyze,c
         const old=cache.find(row=>row.id===source.id && row.digest===exact);
         let item;
         if (old) {
-          if (old.item.rule) item={...source,kind:old.item.kind,rule:{...old.item.rule,title:source.title,url:source.url}};
+          if (old.item.rule) item={...source,kind:evidenceKind(old.item.kind,old.item.rule.reason,text),
+            rule:{...old.item.rule,title:source.title,url:source.url}};
         } else {
           if (!await current()) throw Error("stopped");
           report.analyzed++;
