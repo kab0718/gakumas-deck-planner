@@ -82,5 +82,6 @@ if (import.meta.env.MODE==="cloud" && (params.has("logout") || params.has("signe
     }
   }
   const { App } = await import("./App.tsx");
-  createRoot(root).render(<App/>);
+  const { PrivateImages } = await import("./ui.tsx");
+  createRoot(root).render(<PrivateImages><App/></PrivateImages>);
 }

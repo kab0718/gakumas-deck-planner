@@ -24,7 +24,7 @@ test("IAP protects HTML, assets and sample API",async t=>{
   const get=(path,jwt)=>fetch("http://127.0.0.1:"+server.address().port+path,{headers:{
     "X-Gakumas":"local","X-Goog-Authenticated-User-Email":"accounts.google.com:owner@example.org",
     ...(jwt && {"X-Goog-IAP-JWT-Assertion":jwt})}});
-  for (const path of ["/api/knowledge","/api/knowledge/sources","/api/knowledge/restore","/api/edition/current"])
+  for (const path of ["/api/images/private/"+"a".repeat(40)+"/index.json","/api/knowledge","/api/knowledge/sources","/api/knowledge/restore","/api/edition/current"])
     for (const jwt of [undefined,token({email:"other@example.org"})])
       assert.equal((await get(path,jwt)).status,403);
   const assets=await readdir(new URL("./public/assets",import.meta.url));
@@ -113,6 +113,8 @@ test("private catalog is pinned, gated and isolated from sample profiles",async 
   const get=(path,changes,jwt="owner")=>fetch("http://"+host+"/api/"+path,{
     method:changes?"POST":"GET",body:changes&&JSON.stringify(changes),headers:{"X-Goog-IAP-JWT-Assertion":jwt,
       "Content-Type":"application/json","X-Planner":"sync",Origin:"https://"+host}});
+  assert.deepEqual(await (await get("images/private/"+revision+"/index.json")).json(),[]);
+  assert.equal((await get("images/private/"+revision+"/test-card")).status,404);
   const sync="sync?master="+revision;
   for(const path of ["master/active","master/"+revision,sync])
     assert.equal((await get(path,undefined,"")).status,403);

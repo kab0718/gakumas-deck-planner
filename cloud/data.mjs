@@ -1,3 +1,4 @@
+import {imageReader,validBucket,validId} from "./images.mjs";
 import {automaticUpdates} from "./automatic.mjs";
 import {ledger,policy} from "./gemini.mjs";
 import {taskDispatcher} from "./tasks.mjs";
@@ -22,9 +23,18 @@ export function createDatabase(){
 
 export function createApi(db=createDatabase(),auth=new GoogleAuth({
   scopes:["https://www.googleapis.com/auth/devstorage.read_only"]}),
-  revision=process.env.PRIVATE_VERSION,sha=process.env.PRIVATE_SHA256,dispatch=taskDispatcher(),extractor,updates) {
+  revision=process.env.PRIVATE_VERSION,sha=process.env.PRIVATE_SHA256,dispatch=taskDispatcher(),extractor,updates,
+  images) {
   if ((revision || sha) && (!/^[a-f0-9]{40}$/.test(revision) || !/^[a-f0-9]{64}$/.test(sha)))
     throw Error("Invalid private master configuration");
+  if (images===undefined) {
+    const bucket=process.env.PRIVATE_IMAGE_BUCKET, manifest=process.env.DISPLAY_MANIFEST_SHA256;
+    if (bucket && !validBucket(bucket)) throw Error("Invalid private image configuration");
+    if (manifest) {
+      images=imageReader(auth,bucket,revision,"display",manifest);
+      if (!images) throw Error("Invalid private image configuration");
+    }
+  }
   function services(meta,cards,idols,seed=[]) {
     const master={revision:meta.version,cards:index(cards),idols:index(idols)};
     const sync=createSync([master],db,meta.version===version ? "cloud":"personal",
@@ -59,7 +69,7 @@ export function createApi(db=createDatabase(),auth=new GoogleAuth({
     const meta=JSON.parse(encoded);
     if (meta.version!==revision || meta.sha256!==sha) throw Error("Unexpected private master");
     const {cards,idols}=await verify({meta,raw});
-    personal={raw,meta,...services(meta,cards,idols)};
+    personal={raw,meta,imageIds:new Set([...cards,...idols].map(row=>row.id)),...services(meta,cards,idols)};
     return personal;
   }
   let sample;
@@ -112,6 +122,29 @@ export function createApi(db=createDatabase(),auth=new GoogleAuth({
       return res.end(await result.text());
     }
     if (req.method!=="GET") return res.writeHead(405).end();
+    if (path.startsWith("/api/images/private/")) {
+      res.setHeader("Cross-Origin-Resource-Policy","same-origin");
+      const site=req.headers["sec-fetch-site"];
+      if (site && site!=="same-origin") return res.writeHead(403).end();
+      const match=path.match(/^\/api\/images\/private\/([a-f0-9]{40})\/([a-z0-9_-]+|index\.json)$/);
+      if (!match || match[1]!==revision || (match[2]!=="index.json" && !validId(match[2])))
+        return res.writeHead(404).end();
+      if (!images) {
+        if (match[2]!=="index.json") return res.writeHead(404).end();
+        res.setHeader("Content-Type","application/json");
+        return res.end("[]");
+      }
+      const {imageIds}=await loadPersonal();
+      const id=match[2];
+      if (id==="index.json") {
+        res.setHeader("Content-Type","application/json");
+        return res.end(JSON.stringify((await images.ids()).filter(key=>imageIds.has(key))));
+      }
+      const image=imageIds.has(id) && await images.read(id);
+      if (!image) return res.writeHead(404).end();
+      res.setHeader("Content-Type",image.type);
+      return res.end(image.bytes);
+    }
     if (path==="/api/images/sample.svg"){
       const {data}=await auth.request({url:"https://storage.googleapis.com/"+project+"-private/sample.svg",
         responseType:"arraybuffer",timeout:5000});

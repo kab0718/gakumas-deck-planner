@@ -16,7 +16,7 @@ import {
   type InventorySort,
 } from "./inventory-helpers.ts";
 import type { Owned, Profile } from "./profile.ts";
-import { Cover, Icon, Level, LimitBreakOptions, hasLocalPersonalImages } from "./ui.tsx";
+import { Cover, Icon, Level, LimitBreakOptions, hasLocalPersonalImages, usePrivateImages } from "./ui.tsx";
 
 type Props = { profile: Profile; update: (next: Profile) => void; done: () => void };
 type UndoState = { profile: Profile; label: string };
@@ -33,6 +33,8 @@ function readImagePref(): boolean {
 
 export function Inventory({ profile, update, done }: Props) {
   const { owned, lastSelection: s } = profile;
+  const privateImages = usePrivateImages();
+  const privateImagesAvailable = useMemo(() => cards.some(c => privateImages.has(c.id)), [privateImages]);
   const localImagesAvailable = hasLocalPersonalImages();
   const [showImages, setShowImages] = useState(readImagePref);
   const [query, setQuery] = useState("");
@@ -168,9 +170,9 @@ export function Inventory({ profile, update, done }: Props) {
       <div className="bulk">
         <span>{shown.length === cards.length ? `${shown.length}件表示` : `${shown.length} / ${cards.length}件表示`}</span>
         {hasActiveFilter && <button type="button" className="link" onClick={resetFilters}>絞り込みをクリア</button>}
-        {localImagesAvailable && <label className="inline-check">
+        {(privateImagesAvailable || localImagesAvailable) && <label className="inline-check">
           <input type="checkbox" checked={showImages} onChange={e => toggleImages(e.target.checked)}/>
-          画像を表示（ローカル限定）
+          画像を表示{localImagesAvailable && "（ローカル限定）"}
         </label>}
         <button type="button" className="link" disabled={!unregistered.length} onClick={() => {
           const next = { ...owned };
