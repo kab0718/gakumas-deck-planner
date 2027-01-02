@@ -9,6 +9,7 @@ const positive=s=>typeof s==="string" && /^[1-9]\d*$/.test(s) && Number.isSafeIn
 const limited=/ここから先は|続きを(読むには|みるには)|有料記事|メンバーシップ限定|削除されました|非公開です|アクセス制限|ログインが必要|無断(利用|転載)禁止|AI学習禁止|転載元/i;
 const timeLimited=text=>/イベント限定|期間限定|イベント期間中|今季限定|今期限定|今シーズン限定|まで(?:のみ)?(?:有効|適用|限定)|有効期限|適用期間/.test(
   text.normalize("NFKC").replace(/\s+/g,""));
+const retracted=text=>/訂正[:：]|撤回し(?:ます|ました)|誤りでした/.test(text);
 const plans={sense:"センス",logic:"ロジック",anomaly:"アノマリー"};
 
 function queries(master,previous) {
@@ -119,7 +120,7 @@ function candidate(parsed,source,master,text) {
   return {...source,rule,kind:evidenceKind(parsed.kind,rule.reason,text)};
 }
 
-export async function discoverArticles({env,master,send=fetch,previous,analyze,current,now=Date.now(),account,guard,key}) {
+export async function discoverArticles({env,master,send=fetch,previous,activeUrls=[],analyze,current,now=Date.now(),account,guard,key}) {
   const cache=previous?.revision===master.revision && Array.isArray(previous.rows) ? previous.rows.slice(0,40):[];
   const report={cache:{revision:master.revision,rows:cache},items:[],discovered:0,duplicates:0,analyzed:0,
     candidates:0,reservedYen:0,usage:{},removedUrls:[]};
@@ -167,11 +168,18 @@ export async function discoverArticles({env,master,send=fetch,previous,analyze,c
 
   const sources=new Map(),seen=[],fresh=[];
   const hold=(source,reason)=>report.items.push({...source,reason});
-  function holdLimited(source) {
-    // An older candidate may use a different URL for the same note ID.
-    const prior=cache.find(row=>row.id===source.id && row.item.rule);
-    if (prior) report.removedUrls.push(prior.item.url);
-    hold(source,"期間限定・適用期間を要確認");
+  // The active edition can outlive the bounded analysis cache. Resolve its primary
+  // and corroborating URLs locally without ever adding them to extraction requests.
+  const priorSources=[...activeUrls,...cache.filter(row=>row.item.rule).map(row=>row.item.url)]
+    .map(url=>sourceOf({url})).filter(Boolean);
+  const withdrawn=new Set();
+  function withdraw(source,reason,knownOnly=false) {
+    const aliases=priorSources.filter(prior=>prior.id===source.id).map(prior=>prior.url);
+    if (!knownOnly || aliases.length) {
+      withdrawn.add(source.id);
+      report.removedUrls.push(...new Set([source.url,...aliases]));
+    }
+    hold(source,reason);
   }
   const denied=(env.ARTICLE_DENIED_HOSTS ?? "").split(",").map(h=>h.trim().toLowerCase()).filter(Boolean);
   try {
@@ -189,7 +197,8 @@ export async function discoverArticles({env,master,send=fetch,previous,analyze,c
     const eligible=[];
     for (const source of sources.values()) {
       const host=new URL(source.url).hostname;
-      if (timeLimited(source.title)) holdLimited(source);
+      if (retracted(source.title)) withdraw(source,"訂正・撤回を確認");
+      else if (timeLimited(source.title)) withdraw(source,"期間限定・適用期間を要確認",true);
       else if (limited.test(source.title) || denied.some(d=>host===d || host.endsWith("."+d))) hold(source,"利用条件・閲覧制限");
       else eligible.push(source);
     }
@@ -199,15 +208,12 @@ export async function discoverArticles({env,master,send=fetch,previous,analyze,c
       for (const source of batch) {
         const text=results.find(r=>r?.url===source.url)?.raw_content;
         if (typeof text!=="string" || !text.trim()) {
-          if (deleted.has(source.url)) report.removedUrls.push(source.url);
-          hold(source,"削除・本文取得失敗"); continue;
+          if (deleted.has(source.url)) withdraw(source,"削除済み");
+          else hold(source,"削除・本文取得失敗");
+          continue;
         }
-        if (timeLimited(text)) { holdLimited(source); continue; }
-        if (/訂正[:：]|撤回します|誤りでした/.test(text)) {
-          if (cache.some(row=>row.item.url===source.url && row.item.rule && text.includes(master.cards[row.item.rule.cardId].name)))
-            report.removedUrls.push(source.url);
-          hold(source,"訂正・撤回を確認"); continue;
-        }
+        if (retracted(text)) { withdraw(source,"訂正・撤回を確認"); continue; }
+        if (timeLimited(text)) { withdraw(source,"期間限定・適用期間を要確認",true); continue; }
         if (limited.test(text) || text.length>40000) { hold(source,"利用条件・本文範囲を確認できません"); continue; }
         const norm=normalize(text);
         if (!norm.includes("hif") || !/学マス|学園アイドルマスター/.test(text) || !/サポカ|サポートカード/.test(text)) {
@@ -252,7 +258,7 @@ export async function discoverArticles({env,master,send=fetch,previous,analyze,c
   const rows=[];
   for (const row of [...fresh,...cache]) {
     if (rows.length>=40 || Buffer.byteLength(JSON.stringify([...rows,row]))>175000) break;
-    if (!report.removedUrls.includes(row.item.url) && !rows.some(v=>v.id===row.id)) rows.push(row);
+    if (!withdrawn.has(row.id) && !rows.some(v=>v.id===row.id)) rows.push(row);
   }
   report.cache.rows=rows;
   return report;
