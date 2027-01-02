@@ -1,1 +1,1 @@
-{"name":"gakumas-sample","private":true,"type":"module","dependencies":{"@google-cloud/firestore":"9.4.1","google-auth-library":"11.4.1"}}
+{"name":"gakumas-sample","private":true,"type":"module","dependencies":{"@google-cloud/firestore":"9.4.1","google-auth-library":"11.4.1","sharp":"0.35.6"}}
