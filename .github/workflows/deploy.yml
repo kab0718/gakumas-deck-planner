@@ -43,6 +43,8 @@ jobs:
     env:
       PROJECT: ${{ vars.GCP_PROJECT_ID }}
       REGION: asia-northeast1
+      PRIVATE_IMAGE_BUCKET: ${{ vars.PRIVATE_IMAGE_BUCKET }}
+      DISPLAY_MANIFEST_SHA256: ${{ vars.DISPLAY_MANIFEST_SHA256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -61,6 +63,13 @@ jobs:
       - name: Check both Cloud Run services before building
         shell: bash
         run: |
+          if [[ -n "$PRIVATE_IMAGE_BUCKET" || -n "$DISPLAY_MANIFEST_SHA256" ]]; then
+            if [[ ! "$PRIVATE_IMAGE_BUCKET" =~ ^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$ ]] || \
+               [[ ! "$DISPLAY_MANIFEST_SHA256" =~ ^[a-f0-9]{64}$ ]]; then
+              echo "PRIVATE_IMAGE_BUCKET and DISPLAY_MANIFEST_SHA256 must both be valid or both unset" >&2
+              exit 1
+            fi
+          fi
           for service in planner-analysis planner; do
             rev=$(gcloud run services describe "$service" --project="$PROJECT" --region="$REGION" \
               --format='value(status.latestReadyRevisionName)')
@@ -93,12 +102,32 @@ jobs:
             exit 1
           fi
           for service in planner-analysis planner; do
-            gcloud run services update "$service" --project="$PROJECT" --region="$REGION" \
-              --image="$image@$digest" --quiet
+            update_args=(--project="$PROJECT" --region="$REGION" --image="$image@$digest" --quiet)
+            if [[ "$service" == "planner" ]]; then
+              if [[ -n "$PRIVATE_IMAGE_BUCKET" ]]; then
+                update_args+=(--update-env-vars="PRIVATE_IMAGE_BUCKET=$PRIVATE_IMAGE_BUCKET,DISPLAY_MANIFEST_SHA256=$DISPLAY_MANIFEST_SHA256")
+              else
+                update_args+=(--remove-env-vars=PRIVATE_IMAGE_BUCKET,DISPLAY_MANIFEST_SHA256)
+              fi
+            fi
+            gcloud run services update "$service" "${update_args[@]}"
             deployed=$(gcloud run services describe "$service" --project="$PROJECT" --region="$REGION" \
               --format='value(spec.template.spec.containers[0].image)')
             if [[ "$deployed" != "$image@$digest" ]]; then
               echo "Unexpected image on $service" >&2
+              exit 1
+            fi
+            env_json=$(gcloud run services describe "$service" --project="$PROJECT" --region="$REGION" \
+              --format='json(spec.template.spec.containers[0].env)')
+            actual_bucket=$(jq -r '.spec.template.spec.containers[0].env // [] | map(select(.name == "PRIVATE_IMAGE_BUCKET") | .value) | first // ""' <<<"$env_json")
+            actual_manifest=$(jq -r '.spec.template.spec.containers[0].env // [] | map(select(.name == "DISPLAY_MANIFEST_SHA256") | .value) | first // ""' <<<"$env_json")
+            if [[ "$service" == "planner" ]]; then
+              if [[ "$actual_bucket" != "$PRIVATE_IMAGE_BUCKET" || "$actual_manifest" != "$DISPLAY_MANIFEST_SHA256" ]]; then
+                echo "Unexpected private image env on $service" >&2
+                exit 1
+              fi
+            elif [[ -n "$actual_manifest" ]]; then
+              echo "Unexpected DISPLAY_MANIFEST_SHA256 on $service" >&2
               exit 1
             fi
             echo "$service deployed $digest"
