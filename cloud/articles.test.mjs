@@ -125,3 +125,38 @@ test("条件不足の本文も変更がなければ再解析しない。撤回�
   assert.deepEqual(corrected.removedUrls,[article.url]);
   assert.deepEqual(corrected.cache.rows,[]);
 });
+
+test("期間限定のタイトル・本文は送信前に保留し、前回の採用候補だけを失効させる",async()=>{
+  const accepted=await setup().run();
+  const pending=await setup({parsed:{}}).run();
+  for (const options of [
+    {results:[{...article,title:"イベント限定 H.I.F 攻略",url:article.url+"/ja"}]},
+    {content:text+"期間 限定の推奨"},
+    {content:text+"1月31日まで有効"},
+  ]) {
+    for (const previous of [accepted.cache,pending.cache,undefined]) {
+      const {run,queries}=setup(options);
+      const result=await run({previous});
+      assert.equal(result.analyzed,0);
+      assert.equal(result.candidates,0);
+      assert.match(result.items[0].reason,/期間限定/);
+      assert.deepEqual(result.removedUrls,previous===accepted.cache ? [article.url]:[]);
+      if (previous===accepted.cache) assert.deepEqual(result.cache.rows,[]);
+      if (options.results) assert.equal(queries.length,6);
+    }
+  }
+});
+
+test("単独検証には本文と要約の両方で比較を示す同じ数値・単位が必要",async()=>{
+  for (const [source,reason,expected] of [
+    ["2026年1月2日に比較","比較で2点上昇","recommendation"],
+    ["スコアは100点。別の比較です","比較で100点上昇","recommendation"],
+    ["比較で1100点上昇","比較で100点上昇","recommendation"],
+    ["比較で100点上昇","比較で100%上昇","recommendation"],
+    ["検証で１，２００点上昇","比較で1200点の差","verified"],
+  ]) {
+    const parsed={kind:"verified",rule:{...rule,reason}};
+    const result=await setup({content:text+source,parsed}).run();
+    assert.equal(result.items[0].kind,expected);
+  }
+});
