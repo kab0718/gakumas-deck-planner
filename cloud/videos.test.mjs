@@ -112,3 +112,25 @@ test("検索順位から外れた許可済み動画も最新の概要欄で訂�
   assert.equal(out.analyzed,1);
   assert.deepEqual(out.removedUrls,[url]);
 });
+
+test("同じ秒の小数時刻を位置で区別し、隣接秒と同位置の複数候補は採用しない",async()=>{
+  const frame={...match,seconds:15.875};
+  const {out}=await run({matchesFor:async()=>[frame,{...match,seconds:15.2,center:[.8,.5]}]});
+  assert.equal(out.items[0].rule.position,"0:15");
+  assert.equal(out.items[0].evidence.seconds,15.875);
+  for (const matches of [[{...match,seconds:14.999}],[{...match,seconds:16}],
+    [frame,{...match,seconds:15.1,id:"other"}],[frame,{...match,seconds:15.6,id:null,reason:"僅差"}]]) {
+    const held=await run({matchesFor:async()=>matches});
+    assert.equal(held.out.items[0].rule,undefined);
+  }
+});
+
+test("期間限定の動画・説明欄・解析根拠は汎用の推薦にしない",async()=>{
+  for (const description of ["期間限定","補足".repeat(210)+"1月5日まで 有効","期間中までのみ適用"]) {
+    assert.equal(videoKind({...video.snippet,description}),"event");
+  }
+  const {out}=await run({analyze:async()=>({...data,reason:"1月5日まで有効な補正"})});
+  assert.deepEqual(out.removedUrls,[url]);
+  assert.equal(out.items[0].rule,undefined);
+  assert.match(out.items[0].reason,/期間限定/);
+});

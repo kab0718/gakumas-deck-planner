@@ -11,11 +11,14 @@ const eligible=m=>m && typeof m.id==="string" && !!m.id && !m.reason &&
   Number.isFinite(m.score) && m.score>=.95 && m.score<=1 && Number.isFinite(m.margin) && m.margin>=.05 && m.margin<=2;
 const fail=errorKind=>{ throw Object.assign(Error(errorKind),{errorKind}); };
 
+const limited=text=>/イベント限定|期間限定|ランキングイベント|イベラン|まで(?:のみ)?(?:有効|適用|限定)|開催期間中|イベント期間中/.test(
+  String(text ?? "").normalize("NFKC").replace(/\s/g,""));
+
 export function videoKind({title,description=""}) {
   const text=(title+" "+description.slice(0,400)).normalize("NFKC");
   if (!/学マス|学園アイドルマスター/.test(text) || !/\bH[.\s]*I[.\s]*F\b/i.test(text))
     return "other";
-  if (/イベント限定|期間限定|ランキングイベント|イベラン/.test(text)) return "event";
+  if (limited(title) || limited(description)) return "event";
   if (/解説|攻略|編成|おすすめ|オススメ|比較|検証/.test(text)) return "guide";
   if (/実践|育成|プレイ|挑戦|スコア|本戦|選抜/.test(text)) return "practice";
   return "other";
@@ -36,12 +39,16 @@ function prompt(snippet,clip) {
 function linkEvidence(base,kind,data,matches,master) {
   const hold=reason=>({...base,reason});
   if (data?.descriptionConsistent!==true) return hold("概要欄と本編の整合性を確認できません");
+  if (limited(data.reason)) return hold("期間限定の根拠");
   if (data.restricted!==false || data.restrictions!=="")
     return hold("縛り・適用条件の要確認 "+String(data.restrictions ?? "").slice(0,80));
   if (data.entity!=="support" || !["recommended","used"].includes(data.context) ||
       !secondsOK(data.seconds) || !Array.isArray(data.center) || data.center.length!==2 || !data.center.every(xy))
     return hold("対象・時刻・画面位置または推奨文脈が不明です");
-  const same=matches.filter(m=>m?.seconds===data.seconds && Array.isArray(m.center) && m.center.length===2 &&
+  // #49 reports fractional frame times; the explanation refers to [second, second+1).
+  // Count every slot at that position before checking confidence or card ID.
+  const same=matches.filter(m=>Number.isFinite(m?.seconds) && Math.floor(m.seconds)===data.seconds &&
+    Array.isArray(m.center) && m.center.length===2 &&
     m.center.every((v,i)=>xy(v) && Math.abs(v-data.center[i])<=0.035));
   const match=same[0];
   if (same.length!==1 || !eligible(match) || match.context!==data.context ||
@@ -55,7 +62,7 @@ function linkEvidence(base,kind,data,matches,master) {
   if (problem(rule,master) || (match.level!=null && rule.minLevel>match.level) ||
       (match.limitBreak!=null && rule.minLimitBreak>match.limitBreak))
     return hold("マスター・表示Lv・凸数・適用条件の不一致");
-  return {...base,rule,evidence:{seconds:data.seconds,score:match.score,margin:match.margin},
+  return {...base,rule,evidence:{seconds:match.seconds,score:match.score,margin:match.margin},
     kind:kind==="practice" || data.context==="used" ? "practice":"recommendation"};
 }
 
@@ -145,7 +152,7 @@ export async function discoverVideos({env,master,previous,send=fetch,analyze,cur
       }
       const item=linkEvidence(base,kind,data,matches,master);
       if (item.rule) diagnostics.matched++;
-      else if (data?.descriptionConsistent===false || data?.restricted===true) out.removedUrls.push(base.url);
+      else if (data?.descriptionConsistent===false || data?.restricted===true || limited(data?.reason)) out.removedUrls.push(base.url);
       out.items.push(item);
     }
   } catch (error) {
