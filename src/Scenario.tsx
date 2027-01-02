@@ -12,7 +12,7 @@ export function Stats({ idol, stages }: { idol: Idol; stages: Stages }) {
       <tbody>{["Vo","Da","Vi"].map((label,i) => <tr key={label}>
         <th>{label}</th><td>{stats.initial[i]}</td><td>{stats.growth[i]/10}%</td>
       </tr>)}</tbody>
-    </table><small>Pアイドル単体の参考値。加点対象外です。</small>
+    </table><small>Pアイドル単体の参考値です。</small>
   </details>;
 }
 
@@ -42,7 +42,7 @@ export function ScenarioPanel({ value, change }: {
         spLessons: Number(data.get("spLessons")), events: data.has("events"), counts });
       setEditing(false);
     }}>
-      <p>SP終了時上昇・SP回復・レッスンボーナス（1SP基礎150仮定）に想定SP回数を掛け、おでかけ・活動支給・授業・デッキ20枚SP・通常レッスン・プラン相性（方針一致のカード獲得/強化/削除）などの効果を足します。選抜安定ではPポイント・割引を選抜リソースとして加点し、本戦高評価では選抜リソースを除き第2属性を加点します。</p>
+      <p>SPレッスン回数や選抜中の行動回数、目標の目安を指定して、行動・体力面の効果を含めて比較します。</p>
       <div className="counts">
         <label>主力加算の目標<input name="gain" required type="number" min={1} max={2000} defaultValue={scenario.gainTarget}/></label>
         <label>体力支援の目標<input name="stamina" required type="number" min={1} max={100} defaultValue={scenario.staminaTarget}/></label>
@@ -53,8 +53,8 @@ export function ScenarioPanel({ value, change }: {
         <label key={key}>{actions[key]}<input type="number" required name={key} defaultValue={scenario.counts[key] ?? 0}
           min={0} max={actionMax(key)}/></label>)}</div>
       <label className="event-option"><input type="checkbox" name="events" defaultChecked={scenario.events}/>
-        解放済みの選択肢なしイベントを各1回と仮定（イベント強化倍率は実機確認待ちのため未適用）</label>
-      <small>デッキ20枚SPは想定SP回数が上限です。効果の回数上限を適用（回数0の対応済み行動は回数無制限、カード種別・方針一致の発動比率と第2属性SP回数は試算用の仮定・実機未照合）。固有Pアイテム/カードは承認済み攻略ルールで反映します。</small>
+        解放済みの選択肢なしイベントを各1回として試算（イベント強化倍率は未反映）</label>
+      <small>デッキ20枚SPの上限は想定SP回数です。一部効果の発動回数やイベント強化倍率には仮定を含み、実機と異なる場合があります。固有Pアイテム/カードは承認済み攻略情報で反映します。</small>
       <button className="primary">この条件で試算</button>
     </form>}
   </section>;

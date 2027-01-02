@@ -21,21 +21,20 @@ function condition(r: Requirement) {
 }
 
 function Breakdown({ deck, input, selection }: { deck: Deck; input: Input; selection: Selection }) {
-  const { axes, targets, weights } = deck;
+  const { axes, targets } = deck;
   const withheld = withheldRules(input, deck.own.map(c => c.id), deck.helper.id);
   return <details>
-    <summary>採点内訳と解放条件</summary>
+    <summary>効果の詳細と解放条件</summary>
     <table>
-      <thead><tr><th>評価項目</th><th>自前</th><th>6枚</th><th>目標</th><th>得点 / 配点</th></tr></thead>
+      <thead><tr><th>項目</th><th>自前</th><th>6枚</th><th>目標</th></tr></thead>
       <tbody>{axes.map((axis,i) => <tr key={axis}><th>{axis}</th>
-        <td>{value(deck.before[i],axis)}</td><td>{value(deck.after[i],axis)}</td><td>{value(targets[i],axis)}</td>
-        <td>{points(deck.points[i])} / {weights[i]}</td></tr>)}</tbody>
+        <td>{value(deck.before[i],axis)}</td><td>{value(deck.after[i],axis)}</td>
+        <td>{value(targets[i],axis)}{deck.after[i] >= targets[i] ? "（達成）" : ""}</td></tr>)}</tbody>
     </table>
-    <p>基本点 {points(deck.basic)}点 ・ 攻略補正 {deck.bonus > 0 ? "+" : ""}{deck.bonus}点 ・ 目標を超えた分は加点しません。</p>
     {deck.claims.map(({sources,delta,rule},i) => {
       const plv = rule.minPLv !== undefined ? applicability(rule, input) : undefined;
       return <div key={i} className="attribution">
-        <b>{displayName(rule.cardId)}　{delta ? (delta > 0 ? "+1点" : "−1点") : "矛盾のため保留"}</b>　{rule.reason}
+        <b>{displayName(rule.cardId)}　{delta ? (delta > 0 ? "推奨" : "注意") : "保留（意見が分かれています）"}</b>　{rule.reason}
         <small>{condition(rule)}{rule.partner && " ＋ "+condition(rule.partner)}
           {rule.idolId && " ・ "+idolFor(rule.idolId).title}
           {rule.minTraining !== undefined && " ・ 特訓"+rule.minTraining+"以上"}
@@ -46,7 +45,7 @@ function Breakdown({ deck, input, selection }: { deck: Deck; input: Input; selec
       </div>;
     })}
     {withheld.map(({rule,result},i) => <div key={"held-"+i} className="attribution">
-      <b>{displayName(rule.cardId)}　補正なし（PLv判定: {result.status}）</b>　{result.reason}
+      <b>{displayName(rule.cardId)}　未適用（PLv判定: {result.status}）</b>　{result.reason}
       <small>{condition(rule)}{rule.partner && " ＋ "+condition(rule.partner)}
         {rule.idolId && " ・ "+idolFor(rule.idolId).title}
         {rule.minTraining !== undefined && " ・ 特訓"+rule.minTraining+"以上"}
@@ -61,7 +60,7 @@ function Breakdown({ deck, input, selection }: { deck: Deck; input: Input; selec
     <div>助っ人 {displayName(deck.helper.id)}　{effectText(deck.helper.effects,axes)}</div>
     <div>助っ人の解放段階　{effectText(forIdol(cardFor(deck.helper.id).changes, selection.idolId), personal ? ["SP終了時", "SP補正", "レッスンボーナス"] : axes)}</div>
     {deck.unevaluated.length > 0 && <p>未評価　{deck.unevaluated.join("、")}</p>}
-    <small>データ版 {deck.masterVersion.slice(0,12)} ・ 採点 {deck.logicVersion} ・ 攻略情報 {deck.knowledgeVersion}</small>
+    <small>データ版 {deck.masterVersion.slice(0,12)} ・ 攻略情報 {deck.knowledgeVersion}</small>
   </details>;
 }
 
@@ -71,7 +70,7 @@ function Reason({ deck, first }: { deck: Deck; first: Deck }) {
     const before = deck.before[i], after = deck.after[i];
     if (before === after) return [];
     return [axis + " " + value(before,axis) + " → " + value(after,axis) +
-      (before >= targets[i] ? "（加点なし）" : after >= targets[i] ? "（目標達成）" : "")];
+      (before >= targets[i] ? "（自前で目標達成済み）" : after >= targets[i] ? "（目標達成）" : "")];
   });
   const lost = axes.flatMap((axis,i) => first.after[i] > deck.after[i] ?
     [axis+" −"+value(first.after[i]-deck.after[i], axis)] : []);
@@ -149,7 +148,7 @@ export function Results({ profile, knowledge, select, edit }: Props) {
     <p className="context">{idol.person}「{idol.title}」・ 特訓{input.training ?? "未設定"} ・
       {input.awakening === null ? " 凸未設定" : " "+input.awakening+"凸"} ・ PLv {input.producerLevel ?? "未設定"}
       {input.memoryRental?.trim() && " ・ メモリーレンタル: "+input.memoryRental.trim()} ・ {goals[s.goal]}</p>
-    {personal && <p className="partial-note"><b>部分評価 ・ {idol.focus.split("主力 ")[1]}</b>　{s.scenario ? (s.goal === "qualifier_stable" ? "主力加算・SP補正・体力支援・選抜リソース（Pポイント/割引）をH.I.F頻出行動とプラン相性込みで試算。固有Pアイテム/カードは攻略ルール、イベント強化倍率は実機確認待ちです。" : "主力加算・SP補正・体力支援・第2属性をH.I.F頻出行動とプラン相性込みで試算（選抜限定Pポイント/割引は非計上）。固有Pアイテム/カードは攻略ルール、イベント強化倍率は実機確認待ちです。") : (s.goal === "qualifier_stable" ? "SP終了時・SP補正・レッスンボーナス・選抜リソース（Pポイント/割引）を評価。体力・行動・プラン相性は「行動・体力を含む」で試算できます。" : "SP終了時・SP補正・レッスンボーナス・第2属性を評価（選抜限定Pポイント/割引は非計上）。行動・プラン相性は「行動・体力を含む」で試算できます。")}</p>}
+    {personal && <p className="partial-note"><b>{idol.focus.split("主力 ")[1]}</b>　{s.scenario ? "行動・体力を含めて試算しています（一部効果は未反映）。" : "行動・体力面の効果も比べたい場合は「行動・体力を含む」に切り替えられます。"}</p>}
     {!current && <p role="status">再計算中… <button onClick={() => {
       worker.current?.terminate();
       worker.current = null;
@@ -189,7 +188,6 @@ export function Results({ profile, knowledge, select, edit }: Props) {
             onChange={lv => select({ helperLevels: { ...s.helperLevels, [helper.id]: lv } })}/>}
           {!helperOnly && <b>Lv{helper.level}</b>}
           <div className="score"><strong>{points(deck.total)}</strong> 点
-            {deck.bonus !== 0 && <small>攻略 {deck.bonus > 0 ? "+" : ""}{deck.bonus}点</small>}
             <small>{i ? "1位比 "+(deck.gap ? "−"+points(-deck.gap) : "±0")+"点" : "適性点"}</small></div>
         </div>
         <div className="actions">
@@ -209,6 +207,6 @@ export function Results({ profile, knowledge, select, edit }: Props) {
         }}>この助っ人で自前を組み直す</button>}
       </article>;
     })}
-    <p className="context">{knowledge?.rules.length ? "攻略情報 v"+knowledge.version : "攻略補正なし"} ・ {personal ? "試算用の部分点です。" : "架空の5項目を採点しています。"}実際の試験スコアや貸出状況は対象外です。</p>
+    <p className="context">{knowledge?.rules.length ? "攻略情報 v"+knowledge.version : "攻略情報なし"} ・ 実際の試験スコアや貸出状況は対象外です。</p>
   </section>;
 }

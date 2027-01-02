@@ -1,7 +1,6 @@
-import { previewBackup, updatedEdition, terminal, persist, warning } from "./terminal.ts";
-import { reconcile } from "./sync.ts";
-import { SyncPanel } from "./SyncPanel.tsx";
-import { Imports } from "./Imports.tsx";
+import { updatedEdition, terminal, persist, warning } from "./terminal.ts";
+import { SaveStatusBadge, SyncAlerts, useSync } from "./SyncPanel.tsx";
+import { SettingsDialog, type SettingsFocus } from "./SettingsDialog.tsx";
 import { refreshMonitor, type RefreshState } from "./knowledgeRefresh.ts";
 import { createProfileCommitter } from "./profileCommit.ts";
 import { KnowledgePanel } from "./KnowledgePanel.tsx";
@@ -23,68 +22,6 @@ function readProfile() {
   } catch {
     return { profile: initialProfile(), locked: true };
   }
-}
-
-function Backup({ profile, knowledge, restore, apply }: { profile: Profile; knowledge?: Knowledge;
-  apply: (k: Knowledge) => Promise<void>;
-  restore: (p: Profile, k?: Knowledge, keep?:boolean) => Promise<void> }) {
-  const [from,setFrom]=useState<string>();
-  const [imported,setImported] = useState<Knowledge>();
-  const [pending, setPending] = useState<Profile>();
-  const [error, setError] = useState("");
-  const base=terminal()?.sync;
-  const unsent=base ? reconcile(profile,base,base).send.length : undefined;
-  const diff = (next: Profile) => {
-    const ids = new Set([...Object.keys(next.owned), ...Object.keys(profile.owned)]);
-    return [...ids].filter(id => next.owned[id]?.level !== profile.owned[id]?.level ||
-      next.owned[id]?.limitBreak !== profile.owned[id]?.limitBreak);
-  };
-  return <main className="backup"><h1>保存と復元</h1>
-    <Imports apply={apply}/>
-    <div className="sheet">
-      <h2>このブラウザの入力</h2>
-      <p>PLv {profile.producerLevel ?? "未設定"} ・ 手持ち {Object.keys(profile.owned).length}枚 ・ Pアイドル {Object.keys(profile.idolStates).length}種類 ・ {profile.masterVersion.slice(0,12)}</p>
-      <a className="primary" download={personal ? "gakumas-personal.json" : "gakumas-hif-profile.json"}
-        href={"data:application/json;charset=utf-8,"+encodeURIComponent(JSON.stringify({ ...profile, knowledgeKey: undefined, knowledge, sync:terminal()?.sync },null,2))}>JSONを書き出す</a>
-      {import.meta.env.MODE==="cloud" && personal && <section>
-        <h2>この端末での利用を終了</h2>
-        <p>{unsent===undefined ? "同期は停止中です。" : "未送信の変更 "+unsent+"件。"}
-          未送信分は上のJSONに退避してください。ログアウトすると端末の個人データを消去し、IAPのログインCookieを解除します。Googleアカウントはログインしたままです。</p>
-        <a href="?logout">ログアウトの確認へ</a>
-      </section>}
-      <hr/>
-      <h2>バックアップを読み込む</h2>
-      <p>PLv、手持ち、育成状態、編成条件、承認済みメモをこの端末だけに復元します。{personal && "同期は停止し、再開前に差分を確認します。"}</p>
-      <input type="file" accept=".json,application/json" aria-label="バックアップ" onChange={async e => {
-        const file = e.target.files?.[0];
-        setPending(undefined);
-        setError("");
-        e.target.value = "";
-        if (!file) return;
-        try {
-          const result=previewBackup(await file.text());
-          setFrom(result.from);
-          setImported(result.edition);
-          setPending(result.profile);
-        }
-        catch (err) {
-          const reason=err instanceof Error && !(err instanceof SyntaxError || err instanceof TypeError) ? err.message : "形式、版、ID、値を確認してください。";
-          setError(reason+" 現在の保存内容は変更していません。");
-        }
-      }}/>
-      {error && <p role="alert">{error}</p>}
-      {pending && <div className="notice">
-        {from && <p>旧版 {from.slice(0,12)} から {profile.masterVersion.slice(0,12)} へ移行します。旧版の攻略情報は適用せず、この端末の適用版を維持します。</p>}
-        <p>変更対象 {diff(pending).length}枚（{diff(pending).join("、") || "変更なし"}）・ 復元後の所持 {Object.keys(pending.owned).length}枚</p>
-        <p>PLv {profile.producerLevel === pending.producerLevel ? (pending.producerLevel ?? "未設定") : (profile.producerLevel ?? "未設定") + " → " + (pending.producerLevel ?? "未設定")} ・ Pアイドル {Object.keys(pending.idolStates).length}種類 ・ {idolFor(pending.lastSelection.idolId).title} ・ {goals[pending.lastSelection.goal]}</p>
-        <p>育成状態 {JSON.stringify(pending.idolStates) === JSON.stringify(profile.idolStates) ? "変更なし" : "変更あり"} ・
-          編成条件 {JSON.stringify(pending.lastSelection) === JSON.stringify(profile.lastSelection) ? "変更なし" : "変更あり"}</p>
-        {!from && <p>攻略情報　{knowledge?.rules.length ?? 0}件 → {imported?.rules.length ?? 0}件（サーバーの承認履歴は変更しません）</p>}
-        <button onClick={() => setPending(undefined)}>キャンセル</button>
-        <button className="primary" onClick={() => restore(pending,imported,!!from).catch(() => setError("復元できません。現在の入力内容や空き容量を確認してから再試行してください。"))}>現在の保存内容を置き換える</button>
-      </div>}
-    </div>
-  </main>;
 }
 
 function ProducerLevelInput({ value, onChange }: { value?: number; onChange: (value?: number) => void }) {
@@ -114,7 +51,10 @@ function ProducerLevelInput({ value, onChange }: { value?: number; onChange: (va
 }
 
 const showKnowledge = import.meta.env.DEV || import.meta.env.MODE === "cloud";
-const tabs = ["編成を探す","手持ち","保存と復元","攻略情報"] as const;
+const tabs = ["編成を探す","手持ち","攻略情報"] as const;
+const syncAvailable = () =>
+  (import.meta.env.MODE === "cloud" || (import.meta.env.DEV && import.meta.env.MODE === "rehearsal")) && !!terminal();
+
 export function App() {
   const [initial] = useState(readProfile);
   const [restores,setRestores] = useState(0);
@@ -128,14 +68,18 @@ export function App() {
     let live = true;
     const stillCurrent = () => live && latest.current.knowledgeKey === key;
     cachedEdition(key).then(edition => { if (stillCurrent()) { knowledgeRef.current = edition; setKnowledge(edition); } })
-      .catch(() => { if (stillCurrent()) setCacheWarning("攻略情報を復元できないため補正なしで表示しています。攻略情報から再取得できます。"); });
+      .catch(() => { if (stillCurrent()) setCacheWarning("攻略情報を復元できないため攻略情報なしで表示しています。攻略情報から再取得できます。"); });
     return () => { live = false; };
   },[initial]);
   const [profile, setProfile] = useState(initial.profile);
   const [locked, setLocked] = useState(initial.locked);
   const [error, setError] = useState("");
+  const [localSaving, setLocalSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [tab, setTab] = useState<typeof tabs[number]>(personal && !Object.keys(profile.owned).length ? "手持ち" : tabs[0]);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsFocus, setSettingsFocus] = useState<SettingsFocus>(undefined);
+  const settingsReturnFocus = useRef<HTMLElement | null>(null);
   const team = profile.lastSelection.comparedTeam;
   const s = profile.lastSelection;
   const idol = idolFor(s.idolId);
@@ -148,6 +92,19 @@ export function App() {
     setLatest: next => { latest.current = next; },
     persist,
   });
+
+  function openSettings(section?: SettingsFocus) {
+    settingsReturnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setSettingsFocus(section);
+    setSettingsOpen(true);
+  }
+  function closeSettings() {
+    setSettingsOpen(false);
+    setSettingsFocus(undefined);
+    const target = settingsReturnFocus.current;
+    settingsReturnFocus.current = null;
+    if (target && target.isConnected) target.focus();
+  }
 
   async function commitEdition(next: Profile, edition?: Knowledge, restore = false, keep = false) {
     if (locked && !restore) throw Error("先に保存データを復元してください。");
@@ -164,6 +121,7 @@ export function App() {
     if (!keep) setCacheWarning("");
     setError("");
     setLocked(false);
+    setLocalSaving(false);
     setSaved(true);
     if (restore) {
       setRestores(v=>v+1);
@@ -193,18 +151,46 @@ export function App() {
     };
   },[initial,locked]);
 
+  const sync = useSync({
+    enabled: syncAvailable(),
+    resetKey: restores,
+    profile,
+    getLatest: () => latest.current,
+    isLocalReady: () => !locked && !error,
+    waitLocalIdle: () => committer.current!.whenIdle(),
+    commitProfile: async (before, next, base) => {
+      const merged = await committer.current!.sync(before, next, base);
+      setProfile(merged);
+      setLocalSaving(false);
+      setSaved(true);
+      setError("");
+      return merged;
+    },
+    persistBase: base => committer.current!.syncBase(base),
+    onSynced: async () => {
+      const before = latest.current;
+      const edition = await updatedEdition(before);
+      if (edition && latest.current.knowledgeKey === before.knowledgeKey) await commitEdition(before, edition);
+    },
+  });
+
   async function update(next: Profile) {
     if (locked) { latest.current = next; setProfile(next); return; }
     const { profile: merged, committed } = committer.current!.edit(next);
     setProfile(merged);
+    setLocalSaving(true);
     setSaved(false);
     try {
       if (!await committed) return;
+      setLocalSaving(false);
       setSaved(true);
       setError("");
     } catch {
-      if (latest.current===merged)
+      if (latest.current===merged) {
+        setLocalSaving(false);
+        setSaved(false);
         setError("保存できませんでした。空き容量とブラウザの設定を確認してください。直前の保存内容は保持しています。");
+      }
     }
   }
 
@@ -222,38 +208,56 @@ export function App() {
     } });
   }
 
+  const settingsNeedsAttention = locked || !!error || sync.state.phase === "conflict" || sync.state.phase === "error";
+
   return <>
     <header>
       <div className="bar">
         <div className="brand"><span><Icon name="deck"/></span>学マス編成プランナー</div>
-        <nav>{tabs.filter(t => showKnowledge || t !== "攻略情報").map(t => <button key={t} aria-current={t === tab ? "page" : undefined} onClick={() => navigate(t)}>
+        <nav aria-label="メインナビゲーション">{tabs.filter(t => showKnowledge || t !== "攻略情報").map(t => <button key={t} aria-current={t === tab ? "page" : undefined} onClick={() => navigate(t)}>
           {t}{t === "手持ち" && <small>{Object.keys(profile.owned).length}</small>}</button>)}</nav>
-        {import.meta.env.MODE !== "cloud" && <a href="?spec" target="_blank" rel="noreferrer"><Icon name="book"/>仕様書</a>}
+        <div className="bar-utilities">
+          <button
+            type="button"
+            className={"settings-trigger" + (settingsNeedsAttention ? " attention" : "")}
+            aria-haspopup="dialog"
+            aria-expanded={settingsOpen}
+            onClick={() => openSettings()}
+          >
+            <Icon name="settings"/>設定・データ管理
+          </button>
+          {import.meta.env.MODE !== "cloud" && <a href="?spec" target="_blank" rel="noreferrer"><Icon name="book"/>仕様書</a>}
+        </div>
       </div>
     </header>
     <div className={personal ? "shell personal" : "shell"}>
-      <div className="meta"><span>{import.meta.env.MODE==="cloud" && !personal && terminal() && <img src="/api/images/sample.svg" alt="" width="16" height="16"/>} H.I.F　/　{personal ? "個人用 ・ 調査版 "+personal.date : "検証用の架空データ"}</span>
-        <span role="status">{locked || error ? "未保存" : saved ? <><Icon name="check"/>端末に保存済み</> : "この端末に自動保存"}</span>
+      <div className="meta">
+        <span>{import.meta.env.MODE==="cloud" && !personal && terminal() && <img src="/api/images/sample.svg" alt="" width="16" height="16"/>} H.I.F　/　{personal ? "個人用 ・ 調査版 "+personal.date : "検証用の架空データ"}</span>
+        <SaveStatusBadge
+          locked={locked}
+          saveError={error}
+          localSaving={localSaving}
+          localSaved={saved}
+          sync={sync}
+          onRetrySave={() => void update(profile)}
+          onOpenSettings={openSettings}
+        />
       </div>
       {warning && <p className="notice" role="alert">{warning} <button onClick={()=>location.reload()}>再試行</button></p>}
-      {(import.meta.env.MODE === "cloud" || (import.meta.env.DEV && import.meta.env.MODE === "rehearsal")) && terminal() && !locked && !error &&
-        <SyncPanel key={restores} profile={profile} onSynced={async ()=>{
-          const before=latest.current;
-          const edition=await updatedEdition(before);
-          if (edition && latest.current.knowledgeKey===before.knowledgeKey) await commitEdition(before,edition);
-        }} commit={async (next,base)=>{
-          const merged=await committer.current!.sync(profile,next,base);
-          setProfile(merged);
-          setSaved(true);
-        }}/>}
-      {locked && <p className="notice" role="alert">保存データを読み込めません。元の値を保護するため自動保存を停止し、初期状態で表示しています。「保存と復元」から正常なバックアップを読み込めます。</p>}
-      {error && <p className="notice" role="alert">{error} <button onClick={() => update(profile)}>再試行</button></p>}
+      {locked && <div className="notice" role="alert">
+        <p>保存データを読み込めません。元の値を保護するため自動保存を停止し、初期状態で表示しています。「設定・データ管理」から正常なバックアップを読み込めます。</p>
+        <button type="button" className="primary" onClick={() => openSettings("backup")}>バックアップから復元する</button>
+      </div>}
+      {error && <div className="notice" role="alert">
+        <p>{error}</p>
+        <button type="button" onClick={() => void update(profile)}>再試行</button>
+      </div>}
+      {!locked && !error && <SyncAlerts profile={profile} sync={sync}/>}
       {cacheWarning && <p className="notice">{cacheWarning}</p>}
       {showKnowledge && tab === "攻略情報" ? <KnowledgePanel
         refreshState={import.meta.env.MODE==="cloud" && personal ? refreshState : undefined}
         startRefresh={()=>void monitor.current?.start()} checkRefresh={()=>void monitor.current?.check()}
         current={knowledge} producerLevel={profile.producerLevel} selection={s} apply={data => commitEdition(profile,data)}/> :
-        tab === "保存と復元" ? <Backup profile={profile} knowledge={knowledge} apply={k=>commitEdition(profile,k)} restore={(p,k,keep) => commitEdition(p,k,true,keep)}/> :
         tab === "手持ち" ? <Inventory profile={profile} update={update} done={() => navigate(tabs[0])}/> :
         <main className="planner">
           <aside className="sheet">
@@ -262,7 +266,7 @@ export function App() {
               <legend>H.I.Fの目標</legend>
               <div className="toggle">{(Object.keys(goals) as Goal[]).map(goal =>
                 <button key={goal} aria-pressed={s.goal === goal} onClick={() => select({ goal })}>{goals[goal]}</button>)}</div>
-              <small>{s.scenario ? (s.goal === "qualifier_stable" ? "主力5点・SP6点・体力5点・選抜リソース3点で比較" : "主力8点・SP4点・体力2点・第2属性6点で比較（選抜限定効果は非計上）") : personal ? (s.goal === "qualifier_stable" ? "SP終了時5点・SP補正6点・レッスンボーナス3点・選抜リソース4点で比較" : "SP終了時7点・SP補正4点・レッスンボーナス6点・第2属性5点で比較") : s.goal === "qualifier_stable" ? "SPレッスンと体力維持を重視" : "パラメータとH.I.F固有効果を重視"}</small>
+              <small>{s.goal === "qualifier_stable" ? "選抜突破に向けて、SPレッスンと体力維持・選抜向け支援を重視" : "本戦の高評価に向けて、主力の伸びと本戦に活きる効果を重視"}</small>
             </fieldset>
             <fieldset className="profile-fields">
               <legend>プロフィール</legend>
@@ -363,5 +367,17 @@ export function App() {
         <a href={personal ? "?sample" : "./"}>{personal ? "サンプルを開く" : "通常表示に戻る"}</a>
       </footer>
     </div>
+    <SettingsDialog
+      open={settingsOpen}
+      focusSection={settingsFocus}
+      onClose={closeSettings}
+      profile={profile}
+      knowledge={knowledge}
+      sync={sync}
+      locked={locked}
+      saveError={error}
+      apply={k => commitEdition(profile, k)}
+      restore={(p, k, keep) => commitEdition(p, k, true, keep)}
+    />
   </>;
 }
